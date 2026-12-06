@@ -1,3 +1,4 @@
+import sys
 import typing_extensions as _t_ext
 from . import sectionMemory
 
@@ -237,7 +238,13 @@ def prepareProcessMemory(processId, settings):
         if engine is None:
             from .sharemu import read_kuser_shared_data
             from .DLLs.emu_helpers.structures import KUSER_SHARED_DATA
-            engine = sectionMemory.SectionUc(UC_ARCH_X86, UC_MODE_32 if processEm.arch == 32 else UC_MODE_64, UC_CPU_X86_HASWELL, translationCacheSize=32 * 1024 * 1024)
+            # Unicorn 2.1.4 commits its Windows translation buffer in 4 MiB
+            # chunks. A later unaligned commit can exceed the reservation.
+            # Use one chunk and let Unicorn recycle translated blocks.
+            cacheMiB = 4 if sys.platform == 'win32' else 32
+            mode = UC_MODE_32 if processEm.arch == 32 else UC_MODE_64
+            engine = sectionMemory.SectionUc(UC_ARCH_X86, mode, UC_CPU_X86_HASWELL,
+                                             translationCacheSize=cacheMiB * 1024 * 1024)
             sharedData = KUSER_SHARED_DATA.create_page_buffer()
             sharedData.set_static_fields()
             engine.mmio_map(0x7FFE0000, 4096, read_kuser_shared_data, sharedData, None, None)

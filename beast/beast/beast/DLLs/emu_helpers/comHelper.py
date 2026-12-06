@@ -114,6 +114,12 @@ class ComRuntime:
             from .emuSubsystems import LocalWmi
             self.registerClass(identifier, LocalWmi.createLocator, contexts=1)
             entry = self.classFactories[identifier]
+        if entry is None:
+            from .registry import RegistryClassesKey
+            if identifier in RegistryClassesKey.xmlDocumentClassIds:
+                from .emuSubsystems import MsxmlDom
+                self.registerClass(identifier, MsxmlDom.create, contexts=1)
+                entry = self.classFactories[identifier]
         if entry is None or not entry[1] & contexts:
             return 0x80040154, 0
         pointer = entry[0](self)

@@ -19,7 +19,7 @@ _CMDLINE_TEXT   = None
 HandlesDict: 'dict[int,Handle]' = {}  # Dictionary of All Handles
 
 
-handleErrorCodes = {0xC0000001: 31, 0xC0000005: 998, 0xC0000008: 6, 0xC000000D: 87, 0xC0000017: 8, 0xC0000022: 5, 0xC0000024: 6, 0xC00000BB: 50, 0xC0000135: 126, 0xC0000235: 5}
+handleErrorCodes = {0xC0000001: 31, 0xC0000005: 998, 0xC0000008: 6, 0xC000000D: 87, 0xC0000017: 8, 0xC0000022: 5, 0xC0000024: 6, 0xC00000BB: 50, 0xC000007B: 193, 0xC0000135: 126, 0xC0000138: 182, 0xC0000139: 127, 0xC0000235: 5}
 handleAccessNames = {0x10000: "DELETE", 0x20000: "READ_CONTROL", 0x40000: "WRITE_DAC", 0x80000: "WRITE_OWNER", 0x100000: "SYNCHRONIZE", 0x1000000: "ACCESS_SYSTEM_SECURITY", 0x2000000: "MAXIMUM_ALLOWED", 0x10000000: "GENERIC_ALL", 0x20000000: "GENERIC_EXECUTE", 0x40000000: "GENERIC_WRITE", 0x80000000: "GENERIC_READ"}
 fileHandleAccessNames = {**handleAccessNames, 1: "FILE_READ_DATA", 2: "FILE_WRITE_DATA", 4: "FILE_APPEND_DATA", 8: "FILE_READ_EA", 16: "FILE_WRITE_EA", 32: "FILE_EXECUTE", 64: "FILE_DELETE_CHILD", 128: "FILE_READ_ATTRIBUTES", 256: "FILE_WRITE_ATTRIBUTES"}
 processHandleAccessNames = {**handleAccessNames, 1: "PROCESS_TERMINATE", 2: "PROCESS_CREATE_THREAD", 8: "PROCESS_VM_OPERATION", 16: "PROCESS_VM_READ", 32: "PROCESS_VM_WRITE", 64: "PROCESS_DUP_HANDLE", 128: "PROCESS_CREATE_PROCESS", 256: "PROCESS_SET_QUOTA", 512: "PROCESS_SET_INFORMATION", 1024: "PROCESS_QUERY_INFORMATION", 2048: "PROCESS_SUSPEND_RESUME", 4096: "PROCESS_QUERY_LIMITED_INFORMATION", 8192: "PROCESS_SET_LIMITED_INFORMATION"}
@@ -1170,6 +1170,21 @@ def build_process_cmdline(uc):
     import beast.beast.DLLs.emu_helpers.heap as hp
     try:
         global _CMDLINE_TEXT, _CMDLINE_A_ADDR, _CMDLINE_W_ADDR
+
+        process = getattr(uc, 'beastProcess', None)
+        loader = getattr(process, 'loader', None)
+        startup = getattr(process, 'startup', {})
+        if loader is not None and loader.sourceProcess is not process and 'commandLine' in startup:
+            buffers = getattr(process, 'commandLineBuffers', None)
+            if buffers is None:
+                text = startup['commandLine']
+                ansi = text.encode('cp1252', errors='replace') + b'\0'
+                wide = text.encode('utf-16-le') + b'\0\0'
+                wideOffset = (len(ansi) + 1) & ~1
+                base = loader.mapRange('process:commandLine', wideOffset + len(wide))
+                uc.mem_write(base, ansi + bytes(wideOffset - len(ansi)) + wide)
+                buffers = process.commandLineBuffers = (text, base, base + wideOffset)
+            return buffers
 
         # If we've already built and stored it once, just return cached values.
         if _CMDLINE_A_ADDR and _CMDLINE_W_ADDR and _CMDLINE_TEXT is not None:

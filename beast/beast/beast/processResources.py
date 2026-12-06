@@ -10,13 +10,27 @@ from .DLLs.emu_helpers.structures import BITMAPINFOHEADER
 
 resourceTypes = {1: 'RT_CURSOR', 2: 'RT_BITMAP', 3: 'RT_ICON', 4: 'RT_MENU', 5: 'RT_DIALOG', 6: 'RT_STRING', 7: 'RT_FONTDIR', 8: 'RT_FONT', 9: 'RT_ACCELERATOR', 10: 'RT_RCDATA', 11: 'RT_MESSAGETABLE', 12: 'RT_GROUP_CURSOR', 14: 'RT_GROUP_ICON', 16: 'RT_VERSION', 17: 'RT_DLGINCLUDE', 19: 'RT_PLUGPLAY', 20: 'RT_VXD', 21: 'RT_ANICURSOR', 22: 'RT_ANIICON', 23: 'RT_HTML', 24: 'RT_MANIFEST'}
 resourceEnumFlags = {0: 'RESOURCE_ENUM_DEFAULT', 1: 'RESOURCE_ENUM_LN', 2: 'RESOURCE_ENUM_MUI', 4: 'RESOURCE_ENUM_MUI_SYSTEM', 8: 'RESOURCE_ENUM_VALIDATE'}
-resourceErrors = {0: 'ERROR_SUCCESS', 6: 'ERROR_INVALID_HANDLE', 13: 'ERROR_INVALID_DATA', 87: 'ERROR_INVALID_PARAMETER', 126: 'ERROR_MOD_NOT_FOUND', 998: 'ERROR_NOACCESS', 1812: 'ERROR_RESOURCE_DATA_NOT_FOUND', 1813: 'ERROR_RESOURCE_TYPE_NOT_FOUND', 1814: 'ERROR_RESOURCE_NAME_NOT_FOUND', 1815: 'ERROR_RESOURCE_LANG_NOT_FOUND', 15106: 'ERROR_RESOURCE_ENUM_USER_STOP'}
+resourceErrors = {0: 'ERROR_SUCCESS', 2: 'ERROR_FILE_NOT_FOUND', 6: 'ERROR_INVALID_HANDLE', 13: 'ERROR_INVALID_DATA', 87: 'ERROR_INVALID_PARAMETER', 126: 'ERROR_MOD_NOT_FOUND', 998: 'ERROR_NOACCESS', 1812: 'ERROR_RESOURCE_DATA_NOT_FOUND', 1813: 'ERROR_RESOURCE_TYPE_NOT_FOUND', 1814: 'ERROR_RESOURCE_NAME_NOT_FOUND', 1815: 'ERROR_RESOURCE_LANG_NOT_FOUND', 15106: 'ERROR_RESOURCE_ENUM_USER_STOP'}
 resourceStatus = {0: 'STATUS_SUCCESS', 0xC0000005: 'STATUS_ACCESS_VIOLATION', 0xC000000D: 'STATUS_INVALID_PARAMETER', 0xC000007B: 'STATUS_INVALID_IMAGE_FORMAT', 0xC0000089: 'STATUS_RESOURCE_DATA_NOT_FOUND', 0xC000008A: 'STATUS_RESOURCE_TYPE_NOT_FOUND', 0xC000008B: 'STATUS_RESOURCE_NAME_NOT_FOUND', 0xC0000204: 'STATUS_RESOURCE_LANG_NOT_FOUND'}
 resourceLevels = {0: 'RESOURCE_ROOT', 1: 'RESOURCE_TYPE', 2: 'RESOURCE_NAME', 3: 'RESOURCE_LANGUAGE'}
 imageTypes = {0: 'IMAGE_BITMAP', 1: 'IMAGE_ICON', 2: 'IMAGE_CURSOR'}
 imageFlags = {0: 'LR_DEFAULTCOLOR', 1: 'LR_MONOCHROME', 2: 'LR_COLOR', 4: 'LR_COPYRETURNORG', 8: 'LR_COPYDELETEORG', 0x10: 'LR_LOADFROMFILE', 0x20: 'LR_LOADTRANSPARENT', 0x40: 'LR_DEFAULTSIZE', 0x80: 'LR_VGACOLOR', 0x1000: 'LR_LOADMAP3DCOLORS', 0x2000: 'LR_CREATEDIBSECTION', 0x4000: 'LR_COPYFROMRESOURCE', 0x8000: 'LR_SHARED'}
+imageSystemBitmaps = {
+    32734: 'OBM_LFARROWI', 32735: 'OBM_RGARROWI', 32736: 'OBM_DNARROWI',
+    32737: 'OBM_UPARROWI', 32738: 'OBM_COMBO', 32739: 'OBM_MNARROW',
+    32740: 'OBM_LFARROWD', 32741: 'OBM_RGARROWD', 32742: 'OBM_DNARROWD',
+    32743: 'OBM_UPARROWD', 32744: 'OBM_RESTORED', 32745: 'OBM_ZOOMD',
+    32746: 'OBM_REDUCED', 32747: 'OBM_RESTORE', 32748: 'OBM_ZOOM',
+    32749: 'OBM_REDUCE', 32750: 'OBM_LFARROW', 32751: 'OBM_RGARROW',
+    32752: 'OBM_DNARROW', 32753: 'OBM_UPARROW', 32754: 'OBM_CLOSE',
+    32755: 'OBM_OLD_RESTORE', 32756: 'OBM_OLD_ZOOM', 32757: 'OBM_OLD_REDUCE',
+    32758: 'OBM_BTNCORNERS', 32759: 'OBM_CHECKBOXES', 32760: 'OBM_CHECK',
+    32761: 'OBM_BTSIZE', 32762: 'OBM_OLD_LFARROW', 32763: 'OBM_OLD_RGARROW',
+    32764: 'OBM_OLD_DNARROW', 32765: 'OBM_OLD_UPARROW', 32766: 'OBM_SIZE',
+    32767: 'OBM_OLD_CLOSE',
+}
 imageSystemIcons = {32512: 'IDI_APPLICATION', 32513: 'IDI_HAND', 32514: 'IDI_QUESTION', 32515: 'IDI_EXCLAMATION', 32516: 'IDI_ASTERISK', 32517: 'IDI_WINLOGO', 32518: 'IDI_SHIELD'}
-imageSystemCursors = {32512: 'IDC_ARROW', 32513: 'IDC_IBEAM', 32514: 'IDC_WAIT', 32515: 'IDC_CROSS', 32516: 'IDC_UPARROW', 32640: 'IDC_SIZE', 32641: 'IDC_ICON', 32642: 'IDC_SIZENWSE', 32643: 'IDC_SIZENESW', 32644: 'IDC_SIZEWE', 32645: 'IDC_SIZENS', 32646: 'IDC_SIZEALL', 32648: 'IDC_NO', 32649: 'IDC_HAND', 32650: 'IDC_APPSTARTING', 32651: 'IDC_HELP', 32671: 'IDC_PIN', 32672: 'IDC_PERSON'}
+imageSystemCursors = {32512: 'IDC_ARROW', 32513: 'IDC_IBEAM', 32514: 'IDC_WAIT', 32515: 'IDC_CROSS', 32516: 'IDC_UPARROW', 32640: 'IDC_SIZE', 32641: 'IDC_ICON', 32642: 'IDC_SIZENWSE', 32643: 'IDC_SIZENESW', 32644: 'IDC_SIZEWE', 32645: 'IDC_SIZENS', 32646: 'IDC_SIZEALL', 32647: 'OCR_ICOCUR', 32648: 'IDC_NO', 32649: 'IDC_HAND', 32650: 'IDC_APPSTARTING', 32651: 'IDC_HELP', 32671: 'IDC_PIN', 32672: 'IDC_PERSON'}
 imageUsage = {0: 'DIB_RGB_COLORS', 1: 'DIB_PAL_COLORS'}
 
 class ResourceDataEntry(ctypes.LittleEndianStructure):
@@ -35,7 +49,7 @@ class ResourceInfo64(ctypes.LittleEndianStructure):
     lookUps = {}
 
 def resourceError(code, message):
-    status = {87: 0xC000000D, 126: 0xC000007B, 998: 0xC0000005, 1812: 0xC0000089, 1813: 0xC000008A, 1814: 0xC000008B, 1815: 0xC0000204}.get(code, 0xC000007B)
+    status = {2: 0xC0000034, 87: 0xC000000D, 126: 0xC000007B, 998: 0xC0000005, 1812: 0xC0000089, 1813: 0xC000008A, 1814: 0xC000008B, 1815: 0xC0000204}.get(code, 0xC000007B)
     return HandleOperationError(status, message, code)
 
 def resourceSpan(uc, address, size):
@@ -519,14 +533,25 @@ def loadImageResource(uc, em, module, identifier, kind, width, height, flags):
             if getattr(handle, 'resourceImage', False) and getattr(handle, 'imageShared', False) and getattr(handle, 'imageKey', None) == key and emuSimVals.currentProcess in handle.owners:
                 return handle.value
     data, address, hotspot, reason = b'', 0, (0, 0), ''
+    sourceModule = module
+    if not sourceModule and not flags & 0x10:
+        predefined = (imageSystemBitmaps, imageSystemIcons, imageSystemCursors)[kind]
+        if identifier not in predefined:
+            from .processLoader import findLoadedProcessModule
+            user32 = findLoadedProcessModule(em, name='user32.dll') if isinstance(identifier, int) else None
+            if user32 is None:
+                raise resourceError(1814, 'system image resource was not found')
+            sourceModule = user32.emBase
     pixelOffset = None
     if flags & 0x10:
         if not isinstance(identifier, str):
             raise resourceError(87, 'image filename must be a string')
         try:
             path, data = fileSystemFor(em).readFileBytes(identifier)
-        except (FileNotFoundError, ValueError):
-            reason = 'image file unavailable in simulated filesystem'
+        except FileNotFoundError as error:
+            raise resourceError(2, 'image file was not found') from error
+        except ValueError:
+            reason = 'image file contents unavailable in simulated filesystem'
         if kind == 0 and data[:2] == b'BM':
             pixelOffset = struct.unpack_from('<I', data, 10)[0] - 14 if len(data) >= 14 else None
             data = data[14:]
@@ -537,20 +562,17 @@ def loadImageResource(uc, em, module, identifier, kind, width, height, flags):
                 if kind == 2:
                     hotspot = struct.unpack_from('<HH', data, offset + 4)
                 data = data[position:position + size]
-    elif module:
-        try:
-            context = resourceModule(uc, em, module)
-            address, data = imageResourceBytes(uc, em, context, (2, 14, 12)[kind], identifier)
-            if kind:
-                offset = imageGroupEntry(data, kind, width or (32 if flags & 0x40 else 0), height or (32 if flags & 0x40 else 0))
-                if offset is not None:
-                    component = struct.unpack_from('<H', data, offset + 12)[0]
-                    address, data = imageResourceBytes(uc, em, context, 3 if kind == 1 else 1, component)
-                    if kind == 2 and len(data) >= 4:
-                        hotspot, data = struct.unpack_from('<HH', data), data[4:]
-                        address += 4
-        except (HandleOperationError, UcError) as error:
-            reason = str(error)
+    elif sourceModule:
+        context = resourceModule(uc, em, sourceModule)
+        address, data = imageResourceBytes(uc, em, context, (2, 14, 12)[kind], identifier)
+        if kind:
+            offset = imageGroupEntry(data, kind, width or (32 if flags & 0x40 else 0), height or (32 if flags & 0x40 else 0))
+            if offset is not None:
+                component = struct.unpack_from('<H', data, offset + 12)[0]
+                address, data = imageResourceBytes(uc, em, context, 3 if kind == 1 else 1, component)
+                if kind == 2 and len(data) >= 4:
+                    hotspot, data = struct.unpack_from('<HH', data), data[4:]
+                    address += 4
     else:
         reason = 'predefined system image simulated'
     result = imageDecode(data, kind, width, height, flags, hotspot, pixelOffset)

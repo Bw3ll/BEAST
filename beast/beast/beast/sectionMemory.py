@@ -7,9 +7,12 @@ class SectionUc(UcIntel):
     def __new__(cls, arch, mode, cpu=None, *, translationCacheSize=None):
         if arch != UC_ARCH_X86:
             raise UcError(UC_ERR_ARCH)
-        if uc_version()[:2] != version_bind()[:2]:
+        core = uc_version()
+        if core[:2] != version_bind()[:2]:
             raise UcError(UC_ERR_VERSION)
-        return object.__new__(cls)
+        instance = object.__new__(cls)
+        instance.beastCoreVersion = core
+        return instance
     def __init__(self, arch, mode, cpu=None, *, translationCacheSize=None):
         super().__init__(arch, mode, cpu)
         if translationCacheSize is not None and hasattr(self, 'ctl_set_tcg_buffer_size'):
@@ -195,8 +198,15 @@ class SectionUc(UcIntel):
     def emu_start(self, begin, until, timeout=0, count=0):
         controller = getattr(self, 'beastHybridHooks', None)
         if controller is not None and not controller.inSlice and not controller.retired and hasattr(controller, 'runDirect'):
-            return controller.runDirect(self, super().emu_start, begin, until, timeout, count)
-        return super().emu_start(begin, until, timeout, count)
+            return controller.runDirect(self, self._startUnicorn, begin, until, timeout, count)
+        return self._startUnicorn(begin, until, timeout, count)
+
+    def _startUnicorn(self, begin, until, timeout, count):
+        try:
+            return super().emu_start(begin, until, timeout, count)
+        except OSError as error:
+            peDiagnostics.PeHostFailure.nativeBoundary(error, self, begin, UcIntel.emu_start)
+            raise
 
 
     def memoryRegionsInRange(self, lo, hi):

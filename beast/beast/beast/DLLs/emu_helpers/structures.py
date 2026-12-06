@@ -4890,16 +4890,20 @@ class SYSTEM_INFO:
     @staticmethod
     def simulated(em, native=False):
         from .sim_values import emuSimVals
+        from ...peInfo import maps
+        process = getattr(em, 'process', None)
+        memoryMap = process.maps if process is not None else maps
+        systemBits = getattr(em, 'nativeSystemBits', 64) if native else em.arch
         sysinfo = SYSTEM_INFO.ARCH32() if em.arch == 32 else SYSTEM_INFO.ARCH64()
         processors = max(1, min(em.arch, int(emuSimVals.logicalProcessorCount)))
-        sysinfo.DUMMYSTRUCTNAME.wProcessorArchitecture = 9 if native or em.arch == 64 else 0
+        sysinfo.DUMMYSTRUCTNAME.wProcessorArchitecture = 9 if systemBits == 64 else 0
         sysinfo.DUMMYSTRUCTNAME.wReserved = 0
         sysinfo.dwPageSize = 0x1000
         sysinfo.lpMinimumApplicationAddress = 0x10000
-        sysinfo.lpMaximumApplicationAddress = 0xFFFEFFFF if em.arch == 32 else 0x7FFFFFFFFFFF
+        sysinfo.lpMaximumApplicationAddress = memoryMap.userAddressLimit(em, native) - 1
         sysinfo.dwActiveProcessorMask = (1 << processors) - 1
         sysinfo.dwNumberOfProcessors = processors
-        sysinfo.dwProcessorType = 8664 if native or em.arch == 64 else 586
+        sysinfo.dwProcessorType = 8664 if systemBits == 64 else 586
         sysinfo.dwAllocationGranularity = 0x10000
         sysinfo.wProcessorLevel = 6
         sysinfo.wProcessorRevision = 0

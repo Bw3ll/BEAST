@@ -133,6 +133,31 @@ class ReturnOnlyExports:
         if (info is None or not isinstance(rva, int) or rva <= 0 or info.emBase + rva != address
                 or getattr(info, 'imageUnmapped', False) or getattr(info, 'loaderState', '') == 'unloaded'):
             return None
+        if getattr(info, 'mfcOrdinalModule', None):
+            owners = info.mfcOrdinalsByRva.get(rva, ())
+            ordinal = entry.get('ordinal')
+            if em.arch != 32 or not owners or ordinal is not None and ordinal not in owners:
+                return None
+            name = entry['apiName']
+            if name.startswith('ord_') and name[4:].isdecimal():
+                if int(name[4:]) not in owners:
+                    return None
+            elif entry.get('mfcExportName'):
+                if ordinal is None or MfcOrdinalNames.symbol(info, ordinal) != name:
+                    return None
+            elif not any(name in info.mfcPublicNames.get(n, ()) for n in owners):
+                return None
+            cleanup = cls.readEntry(info.pe, rva)
+            if cleanup is None:
+                return None
+            code = cls.codeAt(info.pe, rva, 3)
+            instruction = code[:1] if code[0] == 0xc3 else code
+            try:
+                if bytes(em.process.uc.mem_read(address, len(instruction))) == instruction:
+                    return cleanup
+            except UcError:
+                pass
+            return None
         model = getattr(info, 'returnOnlyExports', None)
         if model is None:
             model = info.returnOnlyExports = cls(info, em.arch)
@@ -423,6 +448,88 @@ class ExportBehaviors:
         return hex(value), label
 
 
+class SimulatedSelectWait:
+    class Call(list):
+        def finishTrace(self, em, keep):
+            from ... import sharemu
+            call = getattr(self, 'trace', None)
+            late = getattr(self, 'traceLocation', None)
+            if call is None and keep and late is not None:
+                address, name, dll, output, thread = late
+                colors = sharemu.whi, sharemu.gre, sharemu.yel, sharemu.cya, sharemu.res
+                call = sharemu.beginApiTrace(em, address, name, dll, output, colors, thread, noisy=True)
+            sharemu.endApiTrace(call, self.networkOutcome[1] & 0xffffffff)
+
+
+    def __init__(self, sets, states, addresses, capped):
+        self.sets = sets
+        self.states = states
+        self.addresses = addresses
+        self.capped = capped
+
+    def readySets(self):
+        from ..hookAPIs import getWinsockState, refreshWinsockConnection, winsockSimReady, WinsockOperationError
+        for handle, state in self.states.items():
+            if getWinsockState(handle) is not state:
+                raise WinsockOperationError(10038, 'socket closed during select')
+            refreshWinsockConnection(state)
+        reads, writes, errors = self.sets
+        return ([v for v in reads if winsockSimReady(self.states[v], False)],
+                [v for v in writes if winsockSimReady(self.states[v], True)],
+                [v for v in errors if self.states[v]['failed']])
+
+    def writeSets(self, uc, em, ready, displays):
+        from ..hookAPIs import writeWinsockFdSet
+        for index, (address, values) in enumerate(zip(self.addresses, ready)):
+            writeWinsockFdSet(uc, em, address, values)
+            displays[index] = hex(address) + ': [' + ', '.join(hex(v) for v in values) + ']'
+        return sum(map(len, ready))
+
+    def start(self, uc, em, duration, displays):
+        from ... import processExecution
+        ready = self.readySets()
+        if any(ready) or duration == 0:
+            return self.writeSets(uc, em, ready, displays)
+        thread = processExecution.ensureInitialThread(uc, em)
+        if thread.waitRequest is not None:
+            raise RuntimeError('thread already owns a pending wait')
+        # The scheduler's clock and wake-up queue operate in milliseconds.
+        waitMs = (duration + 999) // 1000
+        thread.waitRequest = dict(networkSelect=self, deadline=em.currentTimeMs() + waitMs,
+                                  objects=[], all=False, native=False, alertable=False, record=None)
+        thread.pendingWait = True
+        processExecution.getSchedulerProcess(em).em.processExecutionPending = True
+        return self
+
+    def settle(self, thread):
+        from ... import processExecution
+        from .. import hookAPIs
+        uc, em = thread.process.uc, thread.process.em
+        request = thread.waitRequest
+        record = request['record']
+        errorCode = None
+        try:
+            ready = self.readySets()
+            if not any(ready):
+                if em.currentTimeMs() < request['deadline']:
+                    return
+                if self.capped:
+                    raise hookAPIs.WinsockOperationError(10060, 'BEAST select wait limit reached')
+            displays = [None, None, None]
+            result = self.writeSets(uc, em, ready, displays)
+            if record is not None:
+                record[4][1:4] = displays
+        except (hookAPIs.WinsockOperationError, UcError, HandleOperationError, OSError) as error:
+            result = -1
+            errorCode = hookAPIs.winsockOperationCode(error)
+            thread.lastErrorCode = errorCode
+            hookAPIs.reportWinsockFailure(errorCode, str(error))
+        if record is not None:
+            record.winsockError = errorCode
+            record.networkOutcome = (None, result, errorCode, hookAPIs.WinsockCall.selectDetail(record[4]))
+        processExecution.finishThreadWait(thread, result & 0xffffffff)
+
+
 class NoisyApis:
     limit = 8
     synchronization = frozenset(('EnterCriticalSection', 'RtlEnterCriticalSection', 'LeaveCriticalSection', 'RtlLeaveCriticalSection', 'InitializeCriticalSection', 'RtlInitializeCriticalSection', 'InitializeCriticalSectionEx', 'RtlInitializeCriticalSectionEx', 'InitializeCriticalSectionAndSpinCount', 'RtlInitializeCriticalSectionAndSpinCount', 'InitializeSListHead', 'RtlInitializeSListHead', 'DeleteCriticalSection', 'RtlDeleteCriticalSection'))
@@ -463,9 +570,6 @@ class NoisyApis:
         em.apiReportEvidence = {}
         em.apiReportOutcomes = {}
         em.lastTimeZoneResult = None
-        trace = getattr(em, 'apiTrace', None)
-        if trace is not None:
-            trace.sleepCalls = 0
         em.apiReportPattern = None
         em.pendingApiReportCalls = {}
 
@@ -521,11 +625,11 @@ class NoisyApis:
         return True
 
     @staticmethod
-    def deferPoll(em, record, calls, parameters, counter):
+    def deferPoll(em, record, calls, parameters, counter, dll=None, thread=None):
         pending = getattr(em, 'pendingApiReportCalls', None)
         if pending is None:
             pending = em.pendingApiReportCalls = {}
-        pending[id(record)] = record, calls, parameters, len(calls), counter
+        pending[id(record)] = record, calls, parameters, len(calls), counter, dll, thread
 
     @staticmethod
     def retainCompletedSleep(record, counter):
@@ -545,8 +649,11 @@ class NoisyApis:
         entry = pending.pop(id(record), None)
         if entry is None:
             return
-        _, calls, parameters, index, counter = entry
-        if record[0] == 'Sleep':
+        _, calls, parameters, index, counter, dll, thread = entry
+        if isinstance(record, SimulatedSelectWait.Call):
+            keep = cls.reportDecision(em, record[0], record, dll, thread, counter)
+            record.finishTrace(em, keep)
+        elif record[0] == 'Sleep':
             keep = cls.retainCompletedSleep(record, counter)
         else:
             keep = cls.retain(em, record[0], record[2], counter)
@@ -1236,10 +1343,14 @@ class ImageList:
             raise HandleOperationError(0xC0000017, 'image count exceeds model limit', 8)
         self.capacity = max(self.capacity, count)
 
-    def add(self, uc, bitmap, mask=0, maskColor=None):
+    def add(self, uc, bitmap, mask=0, maskColor=None, imageCount=None):
         source = self.snapshot(uc, bitmap)
         width, height = int(source['width']), int(source['height'])
         count = width // self.width
+        if imageCount is not None:
+            if not 0 < imageCount <= count:
+                raise HandleOperationError(0xC000000D, 'invalid bitmap strip count', 87)
+            count = imageCount
         if count <= 0 or height < self.height:
             raise HandleOperationError(0xC000000D, 'bitmap is smaller than an image-list cell', 87)
         maskData = self.snapshot(uc, mask) if mask and self.flags & 1 and maskColor is None else None
@@ -1728,6 +1839,23 @@ class PathHelpers:
             return 1
         environment = processEnvironmentManager(self.em).envVars
         return int(not any(key.casefold() == 'nodefaultcurrentdirectoryinexepath' for key in environment))
+
+    def writeWidePathResult(self, uc, path, capacity, output, partOutput):
+        data = path.encode('utf-16-le', errors='surrogatepass')
+        length = len(data) // 2
+        if (capacity & 0xffffffff) <= length:
+            return length + 1, hex(output), hex(partOutput)
+        width = self.em.arch // 8
+        checkVirtualBuffer(uc, self.em, output, len(data) + 2, 2)
+        if partOutput:
+            checkVirtualBuffer(uc, self.em, partOutput, width, 2)
+        uc.mem_write(output, data + b'\0\0')
+        part = ntpath.basename(path)
+        if partOutput:
+            offset = len(data) - len(part.encode('utf-16-le', errors='surrogatepass'))
+            pointer = output + offset if part else 0
+            uc.mem_write(partOutput, pointer.to_bytes(width, 'little'))
+        return length, path, (part or 'NULL') if partOutput else 'NULL'
 
     def convertedName(self, uc, source, output, capacity, wide, encoding, short=False):
         from .sharem_filesystem import fileEntry, fileFullPath
@@ -2295,28 +2423,41 @@ class LocalMemory:
         del self.blocks[value]
         return 0
 class Wow64Redirection:
-    """Simulate control calls without changing BEAST's filesystem paths."""
 
     def __init__(self, em):
         self.em = em
 
+    def thread(self):
+        process = self.em.process
+        thread = process.threads.get(emuSimVals.currentThread)
+        if thread is None:
+            from ...processExecution import ensureInitialThread
+            thread = ensureInitialThread(process.uc, self.em)
+        return thread
+
+    def active(self):
+        return getattr(self.thread(), 'wow64FsRedirected', True)
+
     def disable(self, uc, output):
-        if self.em.arch != 32:
+        if self.em.arch != 32 or getattr(self.em, 'nativeSystemBits', 64) != 64:
             raise HandleOperationError(0xC0000002, 'process is not running under WOW64', 1)
         if not output:
             raise HandleOperationError(0xC000000D, 'missing redirection output', 87)
         checkVirtualBuffer(uc, self.em, output, self.em.arch // 8, access=2)
-        uc.mem_write(output, (1).to_bytes(self.em.arch // 8, 'little'))
+        uc.mem_write(output, int(self.active()).to_bytes(self.em.arch // 8, 'little'))
+        self.thread().wow64FsRedirected = False
         return 1
 
     def revert(self, token):
-        if self.em.arch != 32:
+        if self.em.arch != 32 or getattr(self.em, 'nativeSystemBits', 64) != 64:
             raise HandleOperationError(0xC0000002, 'process is not running under WOW64', 1)
+        self.thread().wow64FsRedirected = bool(token)
         return 1
 
     def enable(self, enabled):
-        if self.em.arch != 32:
+        if self.em.arch != 32 or getattr(self.em, 'nativeSystemBits', 64) != 64:
             raise HandleOperationError(0xC0000002, 'process is not running under WOW64', 1)
+        self.thread().wow64FsRedirected = bool(enabled)
         return 1
 
 class MemoryStream:
@@ -3492,12 +3633,85 @@ class WaveInput:
         uc.mem_write(output, caps[:n])
         return 0
 
+class ShellCommandArtifacts:
+    class Call(tuple):
+        __slots__ = ()
+        consoleEntryOnly = True
+
+    eventLimit = 256
+    scriptLimit = 65536
+
+    @classmethod
+    def scriptPreview(cls, em, data):
+        import codecs
+        if isinstance(data, str):
+            if data == 'EMPTY':
+                return {'text': None, 'status': 'contents unavailable'}
+            return {'text': data[:cls.scriptLimit], 'characters': len(data), 'truncated': len(data) > cls.scriptLimit}
+        if not isinstance(data, (bytes, bytearray, memoryview)):
+            return {'text': None, 'status': 'contents unavailable'}
+        prefix = bytes(data[:cls.scriptLimit])
+        if prefix.startswith((b'\xff\xfe', b'\xfe\xff')):
+            encoding = 'utf-16'
+        elif prefix.startswith(b'\xef\xbb\xbf'):
+            encoding = 'utf-8-sig'
+        else:
+            try:
+                codecs.getincrementaldecoder('utf-8')().decode(prefix, final=len(data) == len(prefix))
+                encoding = 'utf-8'
+            except UnicodeDecodeError:
+                encoding = 'cp' + str(getattr(em, 'oemCodePage', 437) or 437)
+        try:
+            text = codecs.getincrementaldecoder(encoding)(errors='replace').decode(prefix, final=len(data) == len(prefix))
+        except LookupError:
+            encoding = 'latin-1'
+            text = prefix.decode(encoding)
+        return {'text': text, 'encoding': encoding, 'bytes': len(data), 'capturedBytes': len(prefix), 'truncated': len(data) > len(prefix)}
+
+    @classmethod
+    def record(cls, em, api, target, parameters, directory, *, batch=False, data=None, winError=None, commandLine=None):
+        from .sharem_artifacts import ProcessActivity
+        owner = getattr(em, 'process', None) or em
+        journal = getattr(owner, 'shellCommandJournal', None)
+        if journal is None:
+            journal = owner.shellCommandJournal = {'events': [], 'omittedCount': 0}
+        if len(journal['events']) >= cls.eventLimit:
+            journal['omittedCount'] += 1
+            return
+        row = {'kind': 'batch file' if batch else 'command', 'api': api, 'callerPid': ProcessActivity.callerPid(em), 'target': target, 'arguments': parameters, 'workingDirectory': directory or fileSystemFor(em).currentDirPath, 'result': 'failed' if winError is not None else 'simulated success', 'executed': False, 'consoleOutput': None}
+        if batch:
+            row['script'] = cls.scriptPreview(em, data)
+        if commandLine is not None:
+            row['commandLine'] = commandLine
+        if winError is not None:
+            row['winError'] = winError
+        journal['events'].append(row)
+
+    @staticmethod
+    def collect(em, processes, children):
+        primary = getattr(em, 'process', None) or em
+        events = []
+        omitted = 0
+        for owner in (primary, *(p for p in processes.values() if p is not primary)):
+            journal = getattr(owner, 'shellCommandJournal', None)
+            if journal:
+                events.extend(journal['events'])
+                omitted += journal['omittedCount']
+        for child in children.values():
+            creation = child.get('creation', {})
+            if ntpath.basename(creation.get('image') or '').casefold() == 'cmd.exe':
+                events.append({'kind': 'observed child process', 'callerPid': creation.get('callerPid'), 'childPid': creation.get('targetPid'), 'target': creation['image'], 'commandLine': creation.get('commandLine'), 'workingDirectory': creation.get('workingDirectory'), 'consoleOutput': child.get('consoleOutput') or None})
+        return {'events': events, 'omittedCount': omitted}
+
+
 class ShellActions:
     def __init__(self, em):
         self.em = em
         self.values = []
         self.info = None
         self.kind = ''
+        self.commandApi = 'ShellExecute'
+        self.commandRecorded = False
     def fileInfoLayout(self, wide):
         width = self.em.arch // 8
         unit = 2 if wide else 1
@@ -3642,7 +3856,7 @@ class ShellActions:
     def failure(self, error):
         code = int(getattr(error, 'winError', 8 if isinstance(error, MemoryError) else 998))
         emuSimVals.setLastErrorCode(code)
-        self.kind = 'failed'
+        self.kind = f'failed, {error} (Win32 {code})'
         return {2: 2, 3: 3, 5: 5, 8: 8, 14: 8, 32: 26, 126: 32, 193: 11, 1155: 31}.get(code, 31), 0
 
     def launch(self, uc, target, parameters, directory, show, keepProcess):
@@ -3651,9 +3865,9 @@ class ShellActions:
         if getattr(self.em, 'process', None) is None:
             raise HandleOperationError(0xC00000BB, 'shell process creation requires a process context', 50)
         fs = fileSystemFor(self.em)
-        application = ntpath.normpath(ntpath.join(directory or fs.currentDirPath, target)) if directory or ntpath.dirname(target) else None
+        application = ntpath.normpath(ntpath.join(directory or fs.currentDirPath, target)) if ntpath.dirname(target) else None
         command = '"' + (application or target) + '"' + (' ' + parameters if parameters else '')
-        path, hostPath, data = processCreation.resolveCreatedProcessImage(application, command, self.em.process, fs)
+        path, hostPath, data = processCreation.resolveCreatedProcessImage(application, command, self.em.process, fs, directory)
         startup = {'title': None, 'desktop': None, 'flags': 1, 'showWindow': show & 0xFFFF, 'standardHandles': None, 'imagePath': path, 'commandLine': command, 'currentDirectory': directory or fs.currentDirPath, 'environment': dict(processCreation.processEnvironmentManager(self.em).envVars)}
         bundle = processCreation.createProcessObjects(uc, self.em, path, hostPath, data, startup)
         processCreation.publishProcessObjects(uc, self.em, bundle, [])
@@ -3695,15 +3909,33 @@ class ShellActions:
             return 33, 0
         target = target[1:-1] if len(target) >= 2 and target[0] == target[-1] == '"' else target
         extension = ntpath.splitext(target)[1].casefold()
+        batch = operation == 'open' and extension in ('.bat', '.cmd')
+        if operation == 'open' and ntpath.basename(target).casefold() in ('cmd', 'cmd.exe'):
+            self.commandRecorded = True
+            ShellCommandArtifacts.record(self.em, self.commandApi, target, parameters, directory)
+            self.kind = 'simulated handoff'
+            return 33, 0
         if extension in ('.exe', '.com', '.scr'):
             if operation != 'open':
                 raise HandleOperationError(0xC00000BB, 'shell verb has no modeled executable association', 1155)
             return self.launch(uc, target, parameters, directory, show, keepProcess)
-        path, node, name, isDirectory = fileEntry(self.em, ntpath.join(directory, target) if directory else target)
+        requestedPath = ntpath.join(directory, target) if directory else target
+        try:
+            path, node, name, isDirectory = fileEntry(self.em, requestedPath)
+        except HandleOperationError as error:
+            if batch:
+                self.commandRecorded = True
+                ShellCommandArtifacts.record(self.em, self.commandApi, requestedPath, parameters, directory, batch=True, winError=error.winError)
+            raise
         if isDirectory:
             if operation not in ('open', 'explore'):
                 raise HandleOperationError(0xC00000BB, 'shell verb has no modeled directory association', 1155)
             self.kind = 'simulated directory handoff'
+            return 33, 0
+        if batch:
+            self.commandRecorded = True
+            ShellCommandArtifacts.record(self.em, self.commandApi, path, parameters, directory, batch=True, data=node.files[name])
+            self.kind = 'simulated handoff'
             return 33, 0
         if operation == 'explore' or extension in ('.bat', '.cmd', '.ps1', '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.hta', '.msi', '.lnk', '.dll'):
             raise HandleOperationError(0xC00000BB, 'shell handler is not modeled for this target', 1155)
@@ -3718,6 +3950,7 @@ class ShellActions:
     def execute(self, uc, arguments, wide, encoding='cp1252', keepProcess=False):
         from unicorn import UcError
         self.values = [hex(value) for value in arguments]
+        self.commandApi = ('ShellExecuteEx' if self.info is not None else 'ShellExecute') + ('W' if wide else 'A')
         try:
             reader = PathHelpers(self.em)
             strings = [reader.read(uc, arguments[index], wide, encoding) if arguments[index] else None for index in range(1, 5)]
@@ -5538,7 +5771,11 @@ class AutomationValues:
     def convertVariant(self, destination, source, locale, flags, target, operation='VariantChangeTypeEx'):
         checkVirtualBuffer(self.uc, self.em, source, self.size, access=1)
         checkVirtualBuffer(self.uc, self.em, destination, self.size, access=3)
-        raw = self.cloneVariant(bytes(self.uc.mem_read(source, self.size)), True)
+        sourceBytes = bytes(self.uc.mem_read(source, self.size))
+        if (operation == 'VariantChangeTypeEx' and int.from_bytes(sourceBytes[:2], 'little') & 0x4000 and
+                not int.from_bytes(sourceBytes[8:8 + self.em.arch // 8], 'little')):
+            raise AutomationError(0x80020005, 'null VARIANT reference in conversion')
+        raw = self.cloneVariant(sourceBytes, True)
         try:
             replacement = AutomationConversion(self.uc, self.em).convert(raw, target, locale, flags, operation)
         finally:
@@ -6041,6 +6278,22 @@ class WindowsText:
                 return left - right
         return 0
 
+    def findWideSubstring(self, address, haystack, needle):
+        if not needle or len(needle) > len(haystack):
+            return 0
+        def equal(left, right):
+            if left == right:
+                return True
+            if os.name == 'nt':
+                return self.compareLocale(None, 1, left, right) == 2
+            return self.latinSortKey(left, 1) == self.latinSortKey(right, 1)
+
+        first = needle[:2]
+        for offset in range(0, len(haystack) - len(needle) + 1, 2):
+            if equal(haystack[offset:offset + 2], first) and equal(haystack[offset:offset + len(needle)], needle):
+                return address + offset
+        return 0
+
     def findCharacter(self, uc, address, match, wide=False, ignoreCase=False, reverse=False, end=0):
         from ..hookAPIs import _codepage_to_python_enc
         from .crtCore import CrtLocale
@@ -6083,6 +6336,24 @@ class WindowsText:
         from .structures import get_STRING, get_UNICODE_STRING
         checkVirtualBuffer(uc, self.em, address, self.em.arch // 4, access=1)
         return get_UNICODE_STRING(uc, address, self.em) if wide else get_STRING(uc, address, self.em)
+
+    def findCaseSensitiveWideSubstring(self, address, haystack, needle):
+        if not needle or len(needle) > len(haystack):
+            return 0
+        first = needle[:2]
+        for offset in range(0, len(haystack) - len(needle) + 1, 2):
+            if not haystack.startswith(first, offset):
+                continue
+            candidate = haystack[offset:offset + len(needle)]
+            if candidate == needle:
+                return address + offset
+            if os.name == 'nt':
+                matches = self.compareLocale(None, 0, candidate, needle) == 2
+            else:
+                matches = self.latinSortKey(candidate, 0) == self.latinSortKey(needle, 0)
+            if matches:
+                return address + offset
+        return 0
 
     def countedStore(self, uc, address, value):
         checkVirtualBuffer(uc, self.em, address, self.em.arch // 4, access=2)
@@ -7232,7 +7503,7 @@ class ProcessMiniDump:
         if not self.dumpType & 2:
             self.stream(5, pack('<I', len(stacks)) + b''.join(pack('<QII', *entry) for entry in stacks))
             return
-        limit = 0xFFFF0000 if self.process.em.arch == 32 else 0x800000000000
+        limit = self.process.maps.userAddressLimit(self.process.em)
         ranges = [(max(0x10000, begin), min(end + 1, limit) - max(0x10000, begin)) for begin, end, permissions in sorted(self.process.uc.mem_regions()) if permissions & 1 and end >= 0x10000 and begin < limit]
         if not ranges:
             raise HandleOperationError(0xC00000BB, 'dump target has no readable user memory', 50)
@@ -7376,11 +7647,44 @@ class AutomationConversion:
         self.uc, self.em = uc, em
         self.values = AutomationValues(uc, em)
 
+    def convertByteArray(self, raw, sourceType, target):
+        width = self.em.arch // 8
+        pointer = int.from_bytes(raw[8:8 + width], 'little')
+        arrays = SafeArrays(self.uc, self.em)
+        if sourceType == target:
+            return self.values.cloneVariant(raw)
+        if sourceType == 8 and target == 0x2011:
+            length = self.values.length(pointer)
+            if length:
+                checkVirtualBuffer(self.uc, self.em, pointer, length, access=1)
+            result = arrays.create(17, [(length, 0)])
+            try:
+                if length:
+                    self.uc.mem_write(arrays.arrays[result]['data'], bytes(self.uc.mem_read(pointer, length)))
+            except Exception:
+                arrays.destroy(result)
+                raise
+        elif sourceType == 0x2011 and target == 8:
+            item = arrays.require(pointer)
+            if len(item['bounds']) != 1 or item['size'] != 1 or (item['count'] and not item['data']):
+                raise AutomationError(0x80070057, 'conversion requires a one-dimensional byte array')
+            result = self.values.byteString(item['data'], item['count'])
+            if not result:
+                raise AutomationError(0x8007000E, 'byte array to BSTR allocation failed')
+        else:
+            raise AutomationError(0x80020005, 'incompatible byte-array conversion')
+        converted = bytearray(self.values.size)
+        converted[:2] = target.to_bytes(2, 'little')
+        converted[8:8 + width] = result.to_bytes(width, 'little')
+        return bytes(converted)
+
     def convert(self, raw, target, locale=0x400, flags=0, operation='VariantChangeTypeEx'):
         import ctypes
         import os
         vt = int.from_bytes(raw[:2], 'little')
         supported = (0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 14, 16, 17, 18, 19, 20, 21, 22, 23)
+        if operation == 'VariantChangeTypeEx' and (target == 0x2011 or vt == 0x2011 and target == 8):
+            return self.convertByteArray(raw, vt, target)
         if vt not in supported or target not in supported:
             raise AutomationError(0x80020005, 'conversion requires a scalar VARIANT')
         if os.name != 'nt':
@@ -7998,7 +8302,7 @@ class SafeArrays:
         try:
             if self.locked(address):
                 raise AutomationError(0x8002000D, 'SAFEARRAY is locked')
-            raw = bytes(self.uc.mem_read(item['data'], item['count'] * item['size'])) if item['data'] else b''
+            raw = bytes(self.uc.mem_read(item['data'], item['count'] * item['size'])) if item['data'] and item['type'] != 17 else b''
             for offset in range(0, len(raw), max(1, item['size'])):
                 self.releaseElement(item, raw[offset:offset + item['size']], validate=True)
             if not validate:
@@ -8021,6 +8325,12 @@ class SafeArrays:
             result = self.create(item['type'], item['bounds'])
             target = self.require(result)
             try:
+                if item['type'] == 17:
+                    if item['count']:
+                        if not item['data']:
+                            raise AutomationError(0x80070057, 'SAFEARRAY has no byte data')
+                        self.uc.mem_write(target['data'], bytes(self.uc.mem_read(item['data'], item['count'])))
+                    return result
                 for index in range(item['count']):
                     raw = bytes(self.uc.mem_read(item['data'] + index * item['size'], item['size']))
                     self.uc.mem_write(target['data'] + index * item['size'], self.duplicateElement(item, raw))
@@ -11250,7 +11560,7 @@ class ExtendedMemory:
         if self.number(info, 4):
             return 0xc00000f3
         checkVirtualBuffer(self.uc, self.em, ranges, count * self.width * 2, 1)
-        limit = 0xffff0000 if target.arch == 32 else 0x800000000000
+        limit = maps.userAddressLimit(target)
         for i in range(count):
             start = ranges + i * self.width * 2
             address, size = struct.unpack('<II' if self.width == 4 else '<QQ', self.uc.mem_read(start, self.width * 2))
@@ -12070,140 +12380,662 @@ class ShellItems:
             runtime.writePointer(args[-1], 0)
         return 0x80004001
 
-class MfcModuleState:
-    images = frozenset((
-        '105701fb9e21ddc08d86555358bdbfe9a4de3913c1435d210682a2927fbf942f',
-        '11ee879e5eb9102263a673815f39602a7486bd390ec01230dfb92960a1034da1',
-        '172c9cabda882ac2a42dceeaa6a07a1e7be01e1242a9707e01b6924f6f41807a',
-        '1d085afd750b9fa1f2f80bbe57d4d3e3c97e8beca5ca10aa3aa15fb7018e8667',
-        '2519cb0ecce23be34f16e628cbe17b69a6cb028316f0a4c9d398b80bafc57d20',
-        '2f9df5ace6c252c20dc8c174f5ff9336433f916da5c694058ab573e0fad5163c',
-        '35c93f800d05aa24b2cc38234f06535745e98d5cf4bb17ae945227bf062be099',
-        '40312b7b31fc50c2a743169443ab32343b7f41346cd8cc541a19da32c6d61a80',
-        '44aad26fbf4c758fdfd4a16b828d701e37d533780aa937b13f9ffad39787ede2',
-        '52c12eac225b20cfda5781da3ccf68069d96ec9a573898f59bc72a3907cb9c00',
-        '54e78f1a978b9297edc96cad3c92606bb7ad94e8cd1927b1043ce2f7865fafb4',
-        '5ea048479838e37d33bfff959ec81c68e436be84ee54855269f2d835ef1cdb4f',
-        '74920a9a442acd3fe380fdea16461339106ab16cda40626764f787b5775d4f57',
-        '893811154ddef2f99c2e91ccc46c942243afb64573a079d64852348306545194',
-        '8dda3492ee301c1ffa3345735b84cc5c08fd8c2c9effd2ed549acab856cc91ad',
-        '902df35f0f9cfe06d064a657dee6f1ca0f57ae522aa6ad09a59956f3eb686584',
-        '94b54f0b8b17788c8a89a892566b7861ec961ac5d9b74066f4ca7649af942689',
-        '97c4bb837163b4a10e2494c45b4e6f8f393230b5a8783bfea2d88e9118dc54d8',
-        '9a4ccc3df75496b23e6df8b425a64d892d6095d4d7eec80a6818acec932e4800',
-        '9a6bc18e531d8be8be4a86159f4f5e4e99dfd7be208f876d9e30b152a9b8c5c9',
-        'a933d784387dcf5793856357cd49695b2c5600fd7f2fc96252710dd9ade1c33f',
-        'adcc0a824c51a4830312b9e9d26b630424263369fc6d88aec71de24f64ab44c3',
-        'b51f9750538788027c1b6dae3835de58b9ddb52f062bf30b7303bdcc358db661',
-        'c97465c4e97abf4eaf44ed1eb4e63848fb100e9990166f68a320f9aa162e7c3d',
-        'e1d8ce2b412f95a6928db7cc21505089c93612fd28a7eb484c3cddc31f6e70c2',
-        'f50251ddb1b2a21aa4d9b68a287b0f51360bdc63335789c692a081d77d6af32b',
-        'fbe6bca89ebb72c9be2498c4e84f2767467a4846395a8b6b74bea3de669200df',
-    ))
-    from ...dllResolver import MFC42U_X86_HASHES as unicodeImages
-    unicodeState = (269, 270, 384, 546, 1117, 1165, 1193, 1592, 2180, 2194, 3023, 6180, 6928)
-    moduleState = (269, 270, 1154, 1168, 1176, 1243, 2188, 2393, 6437, 6467, 6497)
-    stateStorage = (258, 262, 546, 824, 1000, 1118, 1196, 1569, 1599, 2202, 3028, 3030, 6060, 6184, 6937, 6939)
-    coreImports = frozenset((
-        b'GetVersion', b'LocalAlloc', b'LocalFree', b'GlobalAlloc', b'GlobalFree', b'GlobalLock',
-        b'GlobalReAlloc', b'GlobalUnlock', b'InitializeCriticalSection', b'EnterCriticalSection',
-        b'LeaveCriticalSection', b'DeleteCriticalSection', b'TlsAlloc', b'TlsGetValue',
-        b'TlsSetValue', b'TlsFree',
-    ))
-    memoryImports = frozenset((b'memset', b'memmove', b'memcpy', b'__CxxFrameHandler3', b'_CxxThrowException'))
-
-    startupImages = frozenset((
-        'fbe6bca89ebb72c9be2498c4e84f2767467a4846395a8b6b74bea3de669200df',
-        '8dda3492ee301c1ffa3345735b84cc5c08fd8c2c9effd2ed549acab856cc91ad',
-    ))
-    startupOrdinals = (271, 290, 394, 501, 561, 565, 1156, 1160, 1169, 1175, 1184, 1194, 1575, 1576, 1577, 2020, 2191, 2201, 2204, 3922, 5923)
-    startupKernel = frozenset((b'GetCurrentThread', b'GetCurrentThreadId', b'LocalReAlloc', b'SetErrorMode',
-                              b'FindResourceA', b'GetModuleFileNameA'))
-    startupUser = frozenset((b'GetCursorPos', b'UnhookWindowsHookEx', b'SetWindowsHookExA', b'LoadStringA'))
-    startupCrt = frozenset((b'_mbsrchr', b'_strdup', b'strcpy_s', b'strcat_s', b'_mbsinc'))
+class MfcOrdinalNames:
+    additionalRuntimeModules = ('mfc110u.dll', 'mfc71.dll', 'mfc71u.dll', 'mfc80.dll', 'mfc80u.dll')
+    modules = additionalRuntimeModules + ('mfc42.dll', 'mfc42u.dll', 'mfc100.dll', 'mfc100u.dll', 'mfc120u.dll', 'mfc140.dll', 'mfc140u.dll', 'mfc90.dll', 'mfc90u.dll')
 
     @staticmethod
-    def rebasePrimary(loader, info):
-        from struct import unpack_from, pack_into
-        pe = info.pe
-        preferred = pe.OPTIONAL_HEADER.ImageBase
-        delta = info.emBase - preferred
-        if not delta:
-            return
-        loader.parseDirectories(pe, info.sizeOfImage, (5,))
-        uc = loader.process.uc
-        for block in pe.DIRECTORY_ENTRY_BASERELOC:
-            page = block.struct.VirtualAddress
-            size = min(0x1000, info.sizeOfImage - page)
-            if size <= 0:
-                continue
-            raw = pe.get_data(page, size)
-            live = uc.mem_read(info.emBase + page, size)
-            changed = False
-            for fix in block.entries:
-                offset = fix.rva - page
-                if fix.type != 3 or not 0 <= offset <= len(raw) - 4 or offset > size - 4:
-                    continue
-                value = unpack_from('<I', raw, offset)[0]
-                if unpack_from('<I', live, offset)[0] == value:
-                    pack_into('<I', live, offset, (value + delta) & 0xffffffff)
-                    changed = True
-            if changed:
-                uc.mem_write(info.emBase + page, bytes(live))
+    @lru_cache(maxsize=1)
+    def sharedCatalog():
+        import json
+        from pathlib import Path
+        path = Path(__file__).resolve().parents[1] / 'x86' / 'mfc.json'
+        with path.open(encoding='utf-8') as source:
+            return json.load(source)
 
     @classmethod
-    def link(cls, loader, info, exports, adopted):
-        from hashlib import sha256
+    @lru_cache(maxsize=14)
+    def catalog(cls, module):
+        return {int(key): value for key, value in cls.sharedCatalog()['dlls'][module]['names'].items()}
+
+    @classmethod
+    def index(cls, info, symbols, process):
+        module = info.modName.lower()
         pe = info.pe
-        source = getattr(pe, '__data__', None)
-        if source is None:
+        directory = getattr(pe, 'DIRECTORY_ENTRY_EXPORT', None)
+        if (process.em.arch != 32 or not info.systemWin or module not in cls.modules or directory is None
+                or pe.FILE_HEADER.Machine != 0x14c or pe.OPTIONAL_HEADER.Magic != 0x10b
+                or not pe.FILE_HEADER.Characteristics & 0x2000
+                or (pe.get_string_at_rva(directory.struct.Name) or b'').lower() != module.encode('ascii')):
             return
-        digest = sha256(source).hexdigest()
-        unicode = info.modName.lower() == 'mfc42u.dll'
-        qualified = cls.unicodeImages if unicode else cls.images
-        if digest not in qualified:
-            if not unicode:
-                loader.loaderWarning('mfc42.dll: unqualified x86 module-state runtime (SHA-256 ' + digest + ')')
+        byRva = {}
+        publicNames = {}
+        for symbol in symbols:
+            if symbol.address and not symbol.forwarder:
+                byRva.setdefault(symbol.address, set()).add(symbol.ordinal)
+                if symbol.name:
+                    publicNames.setdefault(symbol.ordinal, set()).add(symbol.name.decode('latin-1'))
+        info.mfcOrdinalModule = module
+        info.mfcOrdinalsByRva = byRva
+        info.mfcPublicNames = publicNames
+
+    @classmethod
+    def symbol(cls, info, ordinal):
+        module = getattr(info, 'mfcOrdinalModule', None)
+        if module in cls.modules:
+            public = info.mfcPublicNames.get(ordinal)
+            if public:
+                return next(iter(public)) if len(public) == 1 else None
+            return cls.catalog(module).get(ordinal)
+
+    @classmethod
+    def dispatchEntry(cls, entry, address, info, fromImport=False):
+        if (getattr(info, 'mfcOrdinalModule', None) != entry['dllName'].lower()
+                or entry.get('forwarder') or getattr(info, 'imageUnmapped', False)):
+            return entry
+        rva = entry.get('rva')
+        if not isinstance(rva, int) or info.emBase + rva != address:
+            return entry
+        ordinals = info.mfcOrdinalsByRva.get(rva, ())
+        ordinal = entry.get('ordinal')
+        if ordinal is None and len(ordinals) == 1:
+            ordinal = next(iter(ordinals))
+        if (ordinal not in ordinals or (len(ordinals) != 1 and not fromImport)
+                or entry['apiName'] != 'ord_' + str(ordinal)):
+            return entry
+        name = cls.symbol(info, ordinal)
+        if name:
+            return dict(entry, apiName=name, ordinal=ordinal, mfcExportName=entry['apiName'])
+        return entry
+
+
+class MfcModuleState:
+    # These exports share an address on some Windows builds. A direct import
+    # retains the caller's spelling and, for wcstoul, its argument count.
+    forwardedNames = {'SetLastError':'RtlSetLastWin32Error',
+                      'EnterCriticalSection':'RtlEnterCriticalSection',
+                      'LeaveCriticalSection':'RtlLeaveCriticalSection'}
+    importAliases = {
+        name: pair for pair in (('wcstoul', '_wcstoul_l'), ('lstrlen', 'lstrlenA'),
+                                ('GetCursorPos', 'GetPhysicalCursorPos'), ('GlobalLock','GlobalWire'), ('GlobalUnlock','GlobalUnWire')) for name in pair
+    }
+
+    guestFunctions = {
+        **dict.fromkeys(MfcOrdinalNames.additionalRuntimeModules, frozenset()),
+        'mfc120u.dll': frozenset(),
+        'mfc100.dll': frozenset(),
+        'mfc100u.dll': frozenset(),
+        'mfc140.dll': frozenset(),
+        'mfc140u.dll': frozenset(),
+        'mfc90.dll': frozenset(),
+        'mfc90u.dll': frozenset(),
+        'mfc42.dll': frozenset((
+        )),
+        'mfc42u.dll': frozenset((
+        )),
+    }
+
+    class GuestEntry(list):
+        __slots__ = ('stackPointer', 'returnAddress', 'traceCall')
+        mfcGuestEntry = True
+
+    @staticmethod
+    @lru_cache(maxsize=1)
+    def signatures():
+        catalog = MfcOrdinalNames.sharedCatalog()
+        records = dict(catalog['default_signatures'])
+        for module, record in catalog['dlls'].items():
+            records.update({(module, name): spec for name, spec in record.get('signatures', {}).items()})
+        return records
+
+    @staticmethod
+    @lru_cache(maxsize=1)
+    def reviewedGuestImages():
+        return {module: record['reviewed'] for module, record in MfcOrdinalNames.sharedCatalog()['dlls'].items()
+                if 'reviewed' in record}
+
+    @staticmethod
+    def arguments(uc, esp, skip, args):
+        values = []
+        offset = esp + 4 + skip
+        for typ, label, kind in args:
+            width = 16 if kind in ('rect', 'variant') else 8 if kind in ('double', 'point', 'qword', 'currency') else 4
+            try:
+                raw = uc.mem_read(offset, width)
+                if kind == 'variant':
+                    value = f"VARIANT(vt={int.from_bytes(raw[:2], 'little'):#x}, raw={raw.hex()})"
+                elif kind == 'rect':
+                    value = str(struct.unpack('<iiii', raw))
+                elif kind == 'qword':
+                    value = hex(int.from_bytes(raw, 'little'))
+                elif kind == 'currency':
+                    scaled = int.from_bytes(raw, 'little', signed=True)
+                    whole, fraction = divmod(abs(scaled), 10000)
+                    value = f"{'-' if scaled < 0 else ''}{whole}.{fraction:04d}"
+                elif kind == 'point':
+                    x, y = struct.unpack('<ii', raw)
+                    value = f'({x}, {y})'
+                elif kind in ('float', 'double'):
+                    value = str(struct.unpack('<f' if kind == 'float' else '<d', raw)[0])
+                else:
+                    length = 1 if kind == 'byte' else 2 if kind == 'word' else 4
+                    value = hex(int.from_bytes(raw[:length], 'little'))
+            except UcError:
+                value = '<unreadable>'
+            values.append(value)
+            offset += width
+        return values
+
+    @classmethod
+    def reportEntry(cls, em, info, address, name, ordinal):
+        from unicorn.x86_const import UC_X86_REG_ESP
+        from ... import sharemu
+        module = info.modName.lower()
+        uc = em.process.uc
+        tid = emuSimVals.currentThread
+        thread = em.process.threads.get(tid)
+        signatures = cls.signatures()
+        display, resultType, scalarResult, skip, args = signatures.get((module, name), signatures.get(name, (name, '', False, 0, ())))
+        esp = uc.reg_read(UC_X86_REG_ESP)
+        values = cls.arguments(uc, esp, skip, args)
+        event = cls.GuestEntry((display, hex(address), None, resultType, values, [a[0] for a in args],
+                                [a[1] for a in args], False, module, ordinal))
+        byThread = getattr(uc, 'mfcGuestFrames', None)
+        frames = byThread.get(thread) if byThread else None
+        if frames:
+            while frames and frames[-1][1].stackPointer <= esp:
+                frames.pop()
+            if not frames:
+                byThread.pop(thread)
+        if not sharemu.logCall(name, event, em, module, tid):
             return
-        info.mfcModuleStateQualified = True
-        if adopted:
-            cls.rebasePrimary(loader, info)
-        if not hasattr(pe, 'DIRECTORY_ENTRY_IMPORT'):
-            loader.parseDirectories(pe, info.sizeOfImage, (1,))
-        startup = not unicode and digest in cls.startupImages
-        for descriptor in pe.DIRECTORY_ENTRY_IMPORT:
-            dll = descriptor.dll.lower()
-            if dll == b'msvcrt.dll':
-                names, host = cls.memoryImports, 'msvcrt.dll'
-                if startup:
-                    names = names | cls.startupCrt
-            elif startup and dll == b'user32.dll':
-                names, host = cls.startupUser, 'user32.dll'
-            elif dll in (b'kernel32.dll', b'kernelbase.dll') or dll.startswith(b'api-ms-win-core-'):
-                names, host = cls.coreImports, 'kernel32.dll'
-                if startup:
-                    names = names | cls.startupKernel
+        if scalarResult and thread is not None:
+            try:
+                returnAddress = int.from_bytes(uc.mem_read(esp, 4), 'little')
+            except UcError:
+                returnAddress = 0
+            if returnAddress:
+                event.stackPointer, event.returnAddress = esp, returnAddress
+                if byThread is None:
+                    byThread = uc.mfcGuestFrames = {}
+                byThread.setdefault(thread, []).append((info, event))
+        trace = sharemu.beginApiTrace(em, address, display, module, sharemu.outFile,
+                                      (sharemu.whi, sharemu.gre, sharemu.yel, sharemu.cya, sharemu.res), tid,
+                                      entryOnly=True if args else 'name')
+        if trace is not None and hasattr(event, 'returnAddress'):
+            event.traceCall = trace
+            trace.owner.detach(trace)
+        else:
+            sharemu.endApiTrace(trace)
+
+    @staticmethod
+    def reportReturn(uc, em, pc, esp, target):
+        from unicorn.x86_const import UC_X86_REG_EAX
+        byThread = uc.mfcGuestFrames
+        thread = em.process.threads.get(emuSimVals.currentThread)
+        frames = byThread.get(thread)
+        if not frames:
+            return
+        while frames and frames[-1][1].stackPointer < esp:
+            frames.pop()
+        if frames and frames[-1][1].stackPointer == esp:
+            info, event = frames.pop()
+            if (event.returnAddress == target and em.process.peDict.get(info.modName) is info
+                    and info.emBase <= pc < info.emBase + info.sizeOfImage):
+                value = uc.reg_read(UC_X86_REG_EAX)
+                if info.modName.lower() not in ('mfc42.dll', 'mfc42u.dll'):
+                    if event[3] in ('short', 'unsigned short', 'signed short'):
+                        value &= 0xffff
+                    elif event[3] in ('bool', 'char', 'unsigned char', 'signed char'):
+                        value &= 0xff
+                if event[3] == 'unsigned __int64':
+                    from unicorn.x86_const import UC_X86_REG_EDX
+                    value |= uc.reg_read(UC_X86_REG_EDX) << 32
+                trace = getattr(event, 'traceCall', None)
+                if trace is not None:
+                    trace.owner.end(trace, value)
+                if (info.modName.lower() == 'mfc120u.dll' or info.modName.lower() in MfcOrdinalNames.additionalRuntimeModules) and event[3] == 'class CSize':
+                    try:
+                        event[2] = str(struct.unpack('<ii', uc.mem_read(value, 8)))
+                    except UcError:
+                        event[2] = '<unreadable>'
+                else:
+                    event[2] = hex(value)
+        if not frames:
+            byThread.pop(thread)
+
+    @staticmethod
+    def abandonCalls(uc, em):
+        uc.mfcGuestFrames.pop(em.process.threads.get(emuSimVals.currentThread), None)
+
+    @staticmethod
+    def hookName(uc, entry):
+        if uc is None or entry['dllName'].lower() != 'mfc42.dll' or entry['apiName'] != '?ShowWindow@CWnd@@QAEHH@Z':
+            return None
+        from unicorn.x86_const import UC_X86_REG_ECX
+        try:
+            receiver = uc.reg_read(UC_X86_REG_ECX)
+            if bytes(uc.mem_read(receiver + 0x3c, 4)) == bytes(4):
+                return 'mfcCWndShowWindow'
+        except UcError:
+            pass
+        return None
+
+    @staticmethod
+    def matchesEmptyStringConstructor(uc, info, rva):
+        pe = info.pe
+        raw = ReturnOnlyExports.codeAt(pe, rva, 10)
+        try:
+            if len(raw) == 10 and raw[:1] == b'\xa1' and raw[5:] == b'\x89\x01\x8b\xc1\xc3':
+                leaf = raw
             else:
+                for tail in (b'\x8b\xc6\x5e\xc3', b'\x8b\x00\x89\x06\x5e\xc3'):
+                    size = 10 + len(tail)
+                    body = ReturnOnlyExports.codeAt(pe, rva, size)
+                    if (len(body) != size or body[:6] != b'\x8b\xff\x56\x8b\xf1\xe8' or body[10:] != tail
+                            or bytes(uc.mem_read(info.emBase + rva, size)) != body):
+                        return False
+                    rva += 10 + int.from_bytes(body[6:10], 'little', signed=True)
+                leaf = ReturnOnlyExports.codeAt(pe, rva, 6)
+                if len(leaf) != 6 or leaf[:1] != b'\xb8' or leaf[5:] != b'\xc3':
+                    return False
+            cellRva = int.from_bytes(leaf[1:5], 'little') - pe.OPTIONAL_HEADER.ImageBase
+            section = pe.get_section_by_rva(cellRva)
+            if (section is None or section.Characteristics & 0x20000000 or not section.Characteristics & 0x40000000
+                    or cellRva + 4 > section.VirtualAddress + section.Misc_VirtualSize):
+                return False
+            relocated = leaf[:1] + (info.emBase + cellRva).to_bytes(4, 'little') + leaf[5:]
+            return bytes(uc.mem_read(info.emBase + rva, len(leaf))) == relocated
+        except UcError:
+            return False
+
+    @classmethod
+    def emptyStringConstructor(cls, uc, info, entry, imported, address):
+        rva = entry['rva']
+        constructors = info.mfcEmptyStringConstructors.get(rva, ())
+        if (not constructors or getattr(info, 'imageUnmapped', False) or info.emBase + rva != address
+                or imported is not entry and imported.get('ordinal') not in constructors):
+            return None
+        if not cls.matchesEmptyStringConstructor(uc, info, rva):
+            return None
+        if imported is not entry:
+            return '??0CString@@QAE@XZ', imported['ordinal']
+        if len(info.mfcOrdinalsByRva[rva]) == 1:
+            return '??0CString@@QAE@XZ', next(iter(constructors))
+        return f"{info.modName}+{rva:#x} (shared export)", None
+
+    @staticmethod
+    def bindStartupCells(loader, info):
+        slots = getattr(info, 'mfcStartupCells', ())
+        if slots:
+            state = loader.process.em.crt.getStartupState(loader.process.uc)
+            globals_, _ = state.ensureGlobals()
+            for address, field in slots:
+                loader.writePointer(address, globals_[field])
+            info.mfcStartupCells = []
+
+    @classmethod
+    def activate(cls, loader, info):
+        module = getattr(info, 'mfcOrdinalModule', None)
+        if (module not in cls.guestFunctions or getattr(info, 'mfcApplicationRuntime', False)
+                or getattr(info, 'loaderReferencesUnresolved', False)):
+            return
+        pe = info.pe
+        if getattr(info, 'mfcAdopted', False):
+            loader.relocateMappedImage(pe, info.emBase, info.sizeOfImage, info.modName, preserveExisting=True)
+        loader.parseDirectories(pe, info.sizeOfImage, (1,))
+        info.entryPoint = int(pe.OPTIONAL_HEADER.AddressOfEntryPoint)
+        info.mfcApplicationRuntime = True
+        dataCells = {'__argc': 'argcVa', '__argv': 'argvGlobalVa', '__wargv': 'wargvGlobalVa'}
+        info.mfcStartupCells = []
+        for descriptor in getattr(pe, 'DIRECTORY_ENTRY_IMPORT', ()):
+            dll = descriptor.dll.decode('ascii').lower()
+            for item in descriptor.imports:
+                symbol = item.name.decode('ascii') if item.name else int(item.ordinal)
+                offset = int(item.address) - pe.OPTIONAL_HEADER.ImageBase
+                loader.checkRange(offset, 4, info.sizeOfImage)
+                if dll in ('msvcrt.dll', 'msvcr71.dll', 'msvcr80.dll', 'msvcr90.dll', 'msvcr100.dll', 'msvcr110.dll', 'msvcr120.dll') and symbol in dataCells:
+                    info.mfcStartupCells.append((info.emBase + offset, dataCells[symbol]))
+                else:
+                    loader.imports.append((info, dll, symbol, offset))
+        from ... import sharemu
+        if sharemu.em.process is loader.process:
+            cls.bindStartupCells(loader, info)
+        if module in MfcOrdinalNames.additionalRuntimeModules:
+            info.mfcReviewedGuestFunctions = {}
+            info.mfcFallbackCleanup = {}
+        else:
+            cls.bindReviewedExports(loader, info, module)
+        info.mfcRuntimeBindingsPending = True
+
+    @staticmethod
+    @lru_cache(maxsize=1)
+    def runtimeExportContracts():
+        return {module: record['wrappers'] for module, record in MfcOrdinalNames.sharedCatalog()['dlls'].items()
+                if 'wrappers' in record}
+
+    windowsMfc42uHash = '4ef5ced61c3ae80323d96c2ae77a28e62cb6c4e596de6696248b79a98ba404ba'
+
+    @classmethod
+    def windowsMfc42uContracts(cls):
+        return MfcOrdinalNames.sharedCatalog()['dlls']['mfc42u.dll']['builds'][cls.windowsMfc42uHash]['wrappers']
+
+    # Both exported names at each reviewed address use the same x86 RET 4 contract.
+    sharedFallbackContracts = {
+        'mfc110u.dll': (
+            0x21b7e5, 0x2af794, 14, '558becff75088b4158ff7020ff1594f72a105dc20400',
+            {10141: '?OnGetClipRect@COleClientItem@@MAEXAAVCRect@@@Z', 10175: '?OnGetItemPosition@COleDocObjectItem@@MAEXAAVCRect@@@Z'}),
+        'mfc80.dll': (
+            0xa49f2, 0x1730, 12, 'ff7424048b4158ff7020ff1530171d78c20400',
+            {4511: '?OnGetClipRect@COleClientItem@@MAEXAAVCRect@@@Z', 4523: '?OnGetItemPosition@COleDocObjectItem@@MAEXAAVCRect@@@Z'}),
+        'mfc80u.dll': (
+            0x7b1c4, 0x1710, 12, 'ff7424048b4158ff7020ff1510172e78c20400',
+            {4505: '?OnGetClipRect@COleClientItem@@MAEXAAVCRect@@@Z', 4517: '?OnGetItemPosition@COleDocObjectItem@@MAEXAAVCRect@@@Z'}),
+    }
+
+    @classmethod
+    def bindSharedFallback(cls, info, cpu, imports, highlow):
+        contract = cls.sharedFallbackContracts.get(info.modName.lower())
+        if contract is None:
+            return
+        rva, slot, offset, body, names = contract
+        if (info.mfcOrdinalsByRva.get(rva) != names.keys() or rva + offset not in highlow
+                or imports.get(slot) != ('user32.dll', 'GetClientRect', 'ordinary')
+                or any(MfcOrdinalNames.symbol(info, n) != name for n, name in names.items())):
+            return
+        expected = bytearray.fromhex(body)
+        if info.pe.get_data(rva, len(expected)) != expected:
+            return
+        struct.pack_into('<I', expected, offset, (info.emBase + slot) & 0xffffffff)
+        try:
+            if bytes(cpu.mem_read(info.emBase + rva, len(expected))) == expected:
+                info.mfcFallbackCleanup.update(dict.fromkeys(names, 4))
+        except UcError:
+            return
+
+    @classmethod
+    def bindRuntimeExports(cls, loader, info):
+        from ... import sharemu
+        pe, base, cpu = info.pe, info.emBase, loader.process.uc
+        module = info.modName.lower()
+        contracts = cls.runtimeExportContracts().get(module, {})
+        if (module == 'mfc42u.dll' and pe.FILE_HEADER.TimeDateStamp == 2263662720
+                and hashlib.sha256(pe.__data__).hexdigest() == cls.windowsMfc42uHash):
+            contracts = cls.windowsMfc42uContracts()
+        highlow = set()
+        for page, words in loader.relocationBlocks(pe, info.sizeOfImage, module):
+            for word in words:
+                if word >> 12 == 3:
+                    highlow.add(page + (word & 0xfff))
+                elif word >> 12 == 4:
+                    next(words, None)
+        imports = {}
+        if (module not in MfcOrdinalNames.additionalRuntimeModules and len(pe.OPTIONAL_HEADER.DATA_DIRECTORY) > 13
+                and pe.OPTIONAL_HEADER.DATA_DIRECTORY[13].VirtualAddress):
+            loader.parseDirectories(pe, info.sizeOfImage, (13,))
+        for directory, kind in (('DIRECTORY_ENTRY_IMPORT', 'ordinary'), ('DIRECTORY_ENTRY_DELAY_IMPORT', 'delay')):
+            for descriptor in getattr(pe, directory, ()):
+                for item in descriptor.imports:
+                    if item.name:
+                        slot = item.address - pe.OPTIONAL_HEADER.ImageBase
+                        imports[slot] = (descriptor.dll.decode('ascii').lower(), item.name.decode('ascii'), kind)
+
+        def pointer(rva):
+            return int.from_bytes(cpu.mem_read(base + rva, 4), 'little')
+
+        def bound(slot, owner, symbol, kind='ordinary'):
+            if imports.get(slot) != (owner, symbol, kind):
+                return False
+            if kind == 'delay':
+                resolved = loader.resolveModuleName(owner, info)
+                dependency = loader.process.peDict.get(resolved)
+                if dependency is None:
+                    data, path, system, preferred = loader.moduleSource(resolved, info)
+                    if not system:
+                        return False
+                    dependency = loader.loadImage(resolved, data, path, system, preferred)
+                if not dependency.systemWin:
+                    return False
+            target = loader.resolveExport(owner, symbol, importer=info)
+            live = loader.process.liveExportDict.get(target, {})
+            terminal = loader.process.peDict.get(live.get('dllName', '').lower())
+            if not getattr(terminal, 'systemWin', False):
+                return False
+            actual = live.get('apiName')
+            hook = live
+            if actual != symbol:
+                public = loader.exports.get(loader.resolveModuleName(owner, info), {}).get(symbol, {})
+                forward = public.get('forwarder')
+                if (actual == cls.forwardedNames.get(symbol) and actual is not None
+                        and terminal.modName.lower() == 'ntdll.dll'
+                        and public.get('va') == target):
+                    if forward != ('ntdll.dll', actual):
+                        return False
+                elif (actual in cls.importAliases.get(symbol, ()) and public.get('va') == target
+                      and loader.exports.get(terminal.modName, {}).get(symbol, {}).get('va') == target):
+                    hook = dict(live, apiName=symbol)
+                else:
+                    return False
+            if not sharemu.registeredApiHooks(hook, 32, cpu):
+                return False
+            current = pointer(slot)
+            if kind == 'delay' and current != target:
+                # Only replace this image's original, relocated delay thunk.
+                raw = int.from_bytes(pe.get_data(slot, 4), 'little')
+                stub = raw - pe.OPTIONAL_HEADER.ImageBase
+                section = pe.get_section_by_rva(stub)
+                if (slot not in highlow or not section or not section.Characteristics & 0x20000000
+                        or current != base + stub):
+                    return False
+                loader.writePointer(base + slot, target)
+            if kind == 'delay':
+                loader.recordDependency(info, owner)
+            return pointer(slot) == target
+
+        cls.bindSharedFallback(info, cpu, imports, highlow)
+        for key, record in contracts.items():
+            rva, name, body, operands, dependencies, identity = record[:6]
+            ordinal = int(key)
+            if info.mfcOrdinalsByRva.get(rva) != {ordinal} or MfcOrdinalNames.symbol(info, ordinal) != name:
+                continue
+            entry = loader.process.liveExportDict.get(base + rva)
+            section = pe.get_section_by_rva(rva)
+            if (not entry or entry.get('rva') != rva or entry.get('dllName', '').lower() != module
+                    or not section or not section.Characteristics & 0x20000000):
+                continue
+            try:
+                expected = bytearray.fromhex(body)
+                if pe.get_data(rva, len(expected)) != expected:
+                    continue
+                if any(rva + offset not in highlow for offset, target in operands):
+                    continue
+                for offset, target in operands:
+                    struct.pack_into('<I', expected, offset, (base + target) & 0xffffffff)
+                if bytes(cpu.mem_read(base + rva, len(expected))) != expected:
+                    continue
+                if len(record) > 6:
+                    info.mfcFallbackCleanup[ordinal] = record[7]
+                if identity:
+                    vt, locator, desc = identity['vtable_rva'], identity['locator_rva'], identity['type_descriptor_rva']
+                    slots = ((vt - 4, locator), (locator + 12, desc), (vt, identity['first_virtual_target_rva']))
+                    if any(at not in highlow or pointer(at) != base + target for at, target in slots):
+                        continue
+                    label = identity['type_name'].encode('ascii') + bytes(1)
+                    if bytes(cpu.mem_read(base + desc + 8, len(label))) != label:
+                        continue
+                if len(record) > 6 and record[6]:
+                    location, encoded = record[6]
+                    literal = bytes.fromhex(encoded)
+                    if bytes(cpu.mem_read(base + location, len(literal))) != literal:
+                        continue
+                if not all(bound(int(slot), *dependency) for slot, dependency in dependencies.items()):
+                    continue
+            except (UcError, HandleOperationError, OSError, ValueError, struct.error):
+                continue
+            entry['mfcGuestName'] = name
+            info.mfcReviewedGuestFunctions[ordinal] = name
+
+    @staticmethod
+    def reviewedTableMatches(loader, info, rva, contract, highlow):
+        locator, descriptor, typeName, subobject, slots = contract
+        base = info.emBase
+        uc = loader.process.uc
+
+        def pointer(offset):
+            return int.from_bytes(uc.mem_read(base + offset, 4), 'little')
+
+        def reference(offset, expected):
+            return offset in highlow and pointer(offset) == base + expected
+
+        try:
+            if (not reference(rva - 4, locator) or pointer(locator) != 0
+                    or pointer(locator + 4) != subobject or not reference(locator + 12, descriptor)):
+                return False
+            identity = typeName.encode('ascii') + bytes(1)
+            if bytes(uc.mem_read(base + descriptor + 8, len(identity))) != identity:
+                return False
+            for i, target in enumerate(slots):
+                section = info.pe.get_section_by_rva(target)
+                if not section or not section.Characteristics & 0x20000000 or not reference(rva + i * 4, target):
+                    return False
+            return True
+        except UcError:
+            return False
+
+    @classmethod
+    def reviewedOperandBody(cls, loader, info, rva, ordinal, profile, highlow, tables, fragments, operands):
+        uc = loader.process.uc
+        base = info.emBase
+        validTargets = True
+        for offset, code in fragments:
+            expected = bytearray.fromhex(code)
+            live = bytes(uc.mem_read(base + rva + offset, len(expected)))
+            for at, target in operands:
+                start = at - offset
+                if start < 0 or start + 4 > len(expected):
+                    continue
+                if (rva + at not in highlow
+                        or live[start:start + 4] != struct.pack('<I', base + target)
+                        or info.pe.get_data(rva + at, 4) != struct.pack('<I', info.pe.OPTIONAL_HEADER.ImageBase + target)):
+                    validTargets = False
+                # An operand change cannot alter the already decoded stack cleanup.
+                expected[start:start + 4] = live[start:start + 4]
+            if live != expected:
+                return False
+        info.mfcFallbackCleanup[ordinal] = profile['cleanup'][str(ordinal)]
+        if not validTargets:
+            return False
+        if ordinal == 4621:
+            return cls.reviewedSearchImport(loader, info, operands[0][1])
+        return all(tables.get(target, False) for _, target in operands)
+
+    @staticmethod
+    def reviewedSearchImport(loader, info, target):
+        pe = info.pe
+        try:
+            loader.parseDirectories(pe, info.sizeOfImage, (1,))
+        except (HandleOperationError, ValueError, struct.error):
+            return False
+        expected = 'msvcr120.dll'
+        for descriptor in getattr(pe, 'DIRECTORY_ENTRY_IMPORT', ()):
+            if descriptor.dll.lower() != expected.encode('ascii'):
                 continue
             for symbol in descriptor.imports:
-                target = host
-                if startup and dll.startswith(b'api-ms-win-core-libraryloader-') and symbol.name == b'LoadStringA':
-                    target = 'kernelbase.dll'
-                elif symbol.name not in names:
+                if symbol.name != b'wcsstr' or symbol.address - pe.OPTIONAL_HEADER.ImageBase != target:
                     continue
-                offset = symbol.address - pe.OPTIONAL_HEADER.ImageBase
-                cell = bytes(loader.process.uc.mem_read(info.emBase + offset, 4))
-                if cell == bytes(4) or cell == pe.get_data(offset, 4):
-                    loader.imports.append((info, target, symbol.name.decode('ascii'), offset))
-        ordinals = cls.unicodeState if unicode else cls.moduleState + cls.stateStorage
-        if startup:
-            ordinals += cls.startupOrdinals
-        for ordinal in ordinals:
-            record = exports.get(ordinal)
-            if record:
-                entry = loader.process.liveExportDict.get(record['va'])
-                if entry and entry['dllName'] == info.modName:
-                    entry['nativeRuntimeCode'] = True
+                try:
+                    address = loader.resolveExport(expected, 'wcsstr', importer=info)
+                    entry = loader.process.liveExportDict.get(address, {})
+                    if entry.get('apiName') != 'wcsstr' or entry.get('dllName', '').lower() != expected:
+                        return False
+                    from ... import sharemu
+                    module = loader.process.peDict.get(expected)
+                    if not getattr(module, 'systemWin', False) or not sharemu.registeredApiHooks(entry, 32, loader.process.uc):
+                        return False
+                    current = int.from_bytes(loader.process.uc.mem_read(info.emBase + target, 4), 'little')
+                    original = int.from_bytes(pe.get_data(target, 4), 'little')
+                    if current not in (original, address):
+                        return False
+                    loader.writePointer(info.emBase + target, address)
+                    loader.recordDependency(info, expected)
+                    return True
+                except (HandleOperationError, OSError, UcError):
+                    return False
+        return False
+
+    @classmethod
+    def bindReviewedExports(cls, loader, info, module):
+        pe = info.pe
+        profile = cls.reviewedGuestImages().get(module, {})
+        info.mfcReviewedGuestFunctions = {int(n): s for n, s in profile.get('native', {}).items()}
+        info.mfcFallbackCleanup = {int(n): size for n, size in profile.get('fallbackCleanup', {}).items()}
+        extended = module not in ('mfc42.dll', 'mfc42u.dll')
+        verified = {}
+        highlow = set()
+        tables = {}
+        if profile.get('operands'):
+            for page, words in loader.relocationBlocks(pe, info.sizeOfImage, module):
+                for word in words:
+                    kind = word >> 12
+                    if kind == 3:
+                        highlow.add(page + (word & 0xfff))
+                    elif kind == 4:
+                        next(words, None)
+            tables = {int(key): cls.reviewedTableMatches(loader, info, int(key), record, highlow)
+                      for key, record in profile.get('vtables', {}).items()}
+        applicationExports = ()
+        if not extended and getattr(info, 'mfcApplicationRuntime', False):
+            applicationExports = frozenset(MfcOrdinalNames.sharedCatalog()['mfc42_application_exports'])
+        info.mfcEmptyStringConstructors = {}
+        for rva, owners in info.mfcOrdinalsByRva.items():
+            constructors = set()
+            for ordinal in owners:
+                symbol = MfcOrdinalNames.symbol(info, ordinal)
+                if symbol == '??0CString@@QAE@XZ':
+                    constructors.add(ordinal)
+                elif symbol in applicationExports:
+                    info.mfcReviewedGuestFunctions[ordinal] = symbol
+            if constructors:
+                info.mfcEmptyStringConstructors[rva] = constructors
+            if len(owners) != 1:
+                continue
+            ordinal = next(iter(owners))
+            guard = profile.get('heldCleanup', {}).get(str(ordinal))
+            if guard:
+                raw = bytes.fromhex(guard[0])
+                try:
+                    if bytes(loader.process.uc.mem_read(info.emBase + rva, len(raw))) == raw:
+                        info.mfcFallbackCleanup[ordinal] = guard[1]
+                except UcError:
+                    pass
+            name = MfcOrdinalNames.symbol(info, ordinal)
+            if name is None or info.mfcReviewedGuestFunctions.get(ordinal) != name:
+                continue
+            section = pe.get_section_by_rva(rva)
+            if not section or not section.Characteristics & 0x20000000:
+                continue
+            address = info.emBase + rva
+            entry = loader.process.liveExportDict.get(address)
+            if entry and entry.get('dllName', '').lower() == module and entry.get('rva') == rva:
+                if extended:
+                    fragments = profile.get('bodies', {}).get(str(ordinal), ())
+                    if not fragments:
+                        continue
+                    try:
+                        operands = profile.get('operands', {}).get(str(ordinal), ())
+                        if operands:
+                            if not cls.reviewedOperandBody(loader, info, rva, ordinal, profile,
+                                                          highlow, tables, fragments, operands):
+                                continue
+                        elif any(bytes(loader.process.uc.mem_read(address + offset, len(code) // 2)) != bytes.fromhex(code)
+                                 for offset, code in fragments):
+                            continue
+                    except UcError:
+                        continue
+                    verified[ordinal] = name
+                entry['mfcGuestName'] = name
+        if extended:
+            info.mfcReviewedGuestFunctions = verified
 
 
 class CrtImportedData:
@@ -13830,6 +14662,18 @@ class CertificateSupport:
         parameters = algorithm['parameters'].dump()
         return oid.to_bytes(self.width, 'little') + self.blob(parameters, owned)
 
+    def openSystem(self, name):
+        from ... import processTokens
+        if not name:
+            raise HandleOperationError(0xC000000D, 'missing certificate store name', 87)
+        fs = fileSystemFor(self.em).rootDir
+        if not hasattr(fs, 'systemCertificateStores'):
+            fs.systemCertificateStores = {}
+        sid = processTokens.effectiveToken(self.uc, self.em)['userSid']
+        certificates = fs.systemCertificateStores.setdefault((sid, name.casefold()), [])
+        value = self.open(())
+        self.store(value).update(scope='currentUser', storeSource='system', storeName=name, certificates=certificates)
+        return value
     def open(self, certificates, sourcePath=None):
         handle = Handle(HandleType.CertificateStore, data={'certificates': list(certificates), 'contexts': set(), 'closed': False}, name='Certificate store')
         handle.data.update(scope='queryStore', storeSource='file' if sourcePath else 'blob')
@@ -13988,7 +14832,6 @@ class CertificateSupport:
         raise HandleOperationError(0xC000000D, 'invalid certificate name type', 87)
 
     def query(self, kind, pointer, contentFlags, formatFlags):
-        from asn1crypto import cms, pem, x509
         from .sharem_filesystem import fileSystemFor
         sourcePath = None
         if kind == 1:
@@ -14000,6 +14843,11 @@ class CertificateSupport:
             raw = bytes(self.uc.mem_read(pointer, size))
         else:
             raise HandleOperationError(0xC000000D, 'invalid certificate query object type', 87)
+        return self.queryBytes(raw, sourcePath, contentFlags, formatFlags)
+
+    @staticmethod
+    def queryBytes(raw, sourcePath, contentFlags, formatFlags):
+        from asn1crypto import cms, pem, x509
         original = raw
         formatType = 1
         if pem.detect(raw):
@@ -14136,6 +14984,23 @@ class ProtectedData:
         return len(result)
 
 class AutomationSupport:
+    @classmethod
+    def registerDispatch(cls, runtime):
+        from functools import partial
+        from .comHelper import ComMethod
+        if runtime.iidBytes('00020400-0000-0000-c000-000000000046') not in runtime.interfaces:
+            runtime.registerInterface('00020400-0000-0000-c000-000000000046', 'IDispatch', (ComMethod('GetTypeInfoCount', ('UINT *',), ('output',), partial(cls.dispatch, 'count')), ComMethod('GetTypeInfo', ('UINT', 'LCID', 'ITypeInfo **'), ('index', 'locale', 'output'), partial(cls.dispatch, 'info')), ComMethod('GetIDsOfNames', ('REFIID', 'LPOLESTR *', 'UINT', 'LCID', 'DISPID *'), ('iid', 'names', 'count', 'locale', 'output'), partial(cls.dispatch, 'names')), ComMethod('Invoke', ('DISPID', 'REFIID', 'LCID', 'WORD', 'DISPPARAMS *', 'VARIANT *', 'EXCEPINFO *', 'UINT *'), ('id', 'iid', 'locale', 'flags', 'parameters', 'result', 'exception', 'argumentError'), partial(cls.dispatch, 'invoke'))))
+
+    @staticmethod
+    def dispatch(operation, runtime, obj, args):
+        from .comHelper import ComMemoryError
+        if isinstance(obj['data'], MsxmlDom):
+            try:
+                return obj['data'].automation(operation, runtime, args)
+            except ComMemoryError:
+                return 0x80004003
+        return OleFont.dispatch(operation, runtime, obj, args)
+
     def __init__(self, uc, em):
         self.uc, self.em = uc, em
         self.values = AutomationValues(uc, em)
@@ -14150,6 +15015,12 @@ class AutomationSupport:
         checkVirtualBuffer(self.uc, self.em, destination, self.values.size, access=3)
         raw = bytes(self.uc.mem_read(source, self.values.size))
         sourceType = int.from_bytes(raw[:2], 'little')
+        target &= 0xFFFF
+        if target == 0x2011 or target == 8 and sourceType in (0x2011, 0x6011, 0x400C):
+            try:
+                return self.values.convertVariant(destination, source, 0x400, flags & 0xFFFF, target)
+            except AutomationError as error:
+                return error.hresult
         base = sourceType & 0xFFF
         formats = {2: 'h', 3: 'i', 4: 'f', 5: 'd', 6: 'q', 7: 'd', 10: 'I', 11: 'h', 16: 'b', 17: 'B', 18: 'H', 19: 'I', 20: 'q', 21: 'Q', 22: 'i', 23: 'I'}
         if flags & ~3 or target & 0xF000 or target not in (0, 1, 8, *formats):
@@ -14313,7 +15184,7 @@ class SelectedFont:
         start,length = position
         return self.raw[start:start+length]
 
-    def glyphMap(self):
+    def glyphMap(self, symbol=False):
         from struct import unpack_from
         from bisect import bisect_left
         table = self.table(b'cmap')
@@ -14323,12 +15194,13 @@ class SelectedFont:
         choices = []
         for i in range(min(records,(len(table)-4)//8)):
             platform, encoding, offset = unpack_from('>HHI',table,4+8*i)
-            if platform != 0 and (platform != 3 or encoding not in (1,10)):
+            symbolTable = symbol and platform == 3 and encoding == 0
+            if not symbolTable and platform != 0 and (platform != 3 or encoding not in (1,10)):
                 continue
             fmt = int.from_bytes(table[offset:offset+2],'big')
             if fmt in (4,12):
-                choices.append((fmt,offset))
-        for fmt, offset in sorted(choices,reverse=True):
+                choices.append((symbolTable,fmt,offset))
+        for symbolTable, fmt, offset in sorted(choices,reverse=True):
             sub = table[offset:]
             if fmt == 12 and len(sub)>=16:
                 length = int.from_bytes(sub[4:8],'big')
@@ -14388,6 +15260,53 @@ class TextDrawing:
             checkVirtualBuffer(self.uc,self.em,output,length,2)
             self.uc.mem_write(output,data[offset:offset+length])
         return length
+
+    def characterWidths(self, dc, first, last, output, wide):
+        if first > last or last > 0xffff:
+            raise HandleOperationError(0xC000000D, 'invalid character range', 87)
+        if not output:
+            raise HandleOperationError(0xC000000D, 'null character width buffer', 87)
+        face = self.selectedFace(dc)
+        charset = face.fields[23]
+        symbol = charset == 2
+        if not wide:
+            page = {77:10000,128:932,129:949,130:1361,134:936,136:950,161:1253,162:1254,163:1258,177:1255,178:1256,186:1257,204:1251,222:874,238:1250,255:getattr(self.em,'oemCodePage',437) or 437}.get(charset,getattr(self.em,'ansiCodePage',1252) or 1252)
+            if (first >> 8 != last >> 8) or (last > 0xff and (symbol or page not in (932, 936, 949, 950, 1361))):
+                raise HandleOperationError(0xC000000D, 'invalid ANSI character range', 87)
+            codec = 'mac_roman' if page == 10000 else 'cp%d' % page
+        count = last - first + 1
+        checkVirtualBuffer(self.uc, self.em, output, count * 4, access=2)
+        lookup = face.glyphMap(symbol)
+        head, header, metrics = face.table(b'head'), face.table(b'hhea'), face.table(b'hmtx')
+        units = int.from_bytes(head[18:20], 'big')
+        metricCount = int.from_bytes(header[34:36], 'big')
+        if not units or not metricCount or 4 * metricCount > len(metrics):
+            raise HandleOperationError(0xC000000D, 'invalid horizontal font metrics', 13)
+        defaultGlyph = (lookup(0xf03f) if symbol else 0) or lookup(0x3f)
+        scale = face.raster.size
+        if face.width:
+            digit = (lookup(0xf030) if symbol else 0) or lookup(0x30) or defaultGlyph
+            referenceWidth = unpack_from('>H', metrics, 4 * min(digit, metricCount - 1))[0]
+            if referenceWidth:
+                scale, units = abs(face.width), referenceWidth
+        result = bytearray(count * 4)
+        for index, code in enumerate(range(first, last + 1)):
+            unit = code
+            if not wide and not symbol:
+                encoded = code.to_bytes(2 if code > 0xff else 1, 'big')
+                try:
+                    text = encoded.decode(codec)
+                except UnicodeDecodeError:
+                    text = ''
+                except LookupError as error:
+                    raise HandleOperationError(0xC00000BB, 'unsupported font code page', 50) from error
+                unit = ord(text) if len(text) == 1 else 0x3f
+            glyph = (lookup(0xf000 + unit) if symbol and unit < 0x100 else 0) or lookup(unit) or defaultGlyph
+            advance = unpack_from('>H', metrics, 4 * min(glyph, metricCount - 1))[0]
+            width = min(0x7fffffff, (advance * scale + units // 2) // units)
+            pack_into('<i', result, index * 4, width)
+        self.uc.mem_write(output, bytes(result))
+        return 1
 
     def glyphIndices(self, dc, text, count, output, flags):
         from struct import iter_unpack
@@ -14899,12 +15818,7 @@ class TrustSupport:
             raise HandleOperationError(0xC00000BB, 'signature key algorithm is not modeled', 50)
 
     def verify(self, action, pointer):
-        import uuid, hashlib, pefile
-        from asn1crypto import core, algos
-        from cryptography import x509
-        from cryptography.hazmat.primitives import hashes, serialization
-        from cryptography.exceptions import InvalidSignature
-        from datetime import datetime, timezone, timedelta
+        import uuid
         checkVirtualBuffer(self.uc, self.em, action, 16, access=1)
         if bytes(self.uc.mem_read(action, 16)) != uuid.UUID('00aac56b-cd44-11d0-8cc2-00c04fc295ee').bytes_le:
             return 0x800B0003
@@ -14946,6 +15860,27 @@ class TrustSupport:
         providerFlags = int.from_bytes(self.uc.mem_read(pointer + (72 if self.width == 8 else 40), 4), 'little')
         if providerFlags & ~0x3814:
             return 0x800B0003
+        revocation = int.from_bytes(self.uc.mem_read(pointer + choiceOffset - 4, 4), 'little')
+        return self.verifyImage(query, providerFlags, revocation, statePointer if stateAction == 1 else None)
+
+    def requireSignedImage(self, data):
+        from pefile import PEFormatError
+        from cryptography.exceptions import UnsupportedAlgorithm
+        try:
+            query = CertificateSupport.queryBytes(bytes(data), None, 1 << 10, 1 << 1)
+            result = self.verifyImage(query, 0x10, 0)
+        except (ValueError, KeyError, IndexError, TypeError, OSError, PEFormatError, UnsupportedAlgorithm, HandleOperationError, struct.error):
+            result = 0x800B0100
+        if result:
+            raise HandleOperationError(0xC0000428, 'image signature did not validate in the guest trust model', 577)
+
+    def verifyImage(self, query, providerFlags, revocation, statePointer=None):
+        import hashlib, pefile
+        from asn1crypto import core, algos
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.exceptions import InvalidSignature
+        from datetime import datetime, timezone, timedelta
         signed = query['cms']['content']
         if signed['version'].native != 'v1':
             return 0x800B0003
@@ -15060,14 +15995,12 @@ class TrustSupport:
                     self.verifySignature(issuer.public_key(), current.signature, current.tbs_certificate_bytes, current.signature_hash_algorithm)
                     current = issuer
                 if not result:
-                    revocationOffset = choiceOffset - 4
-                    revocation = int.from_bytes(self.uc.mem_read(pointer + revocationOffset, 4), 'little')
                     if revocation or not providerFlags & 0x10:
                         result = 0x800B010E
                     break
             except InvalidSignature:
                 result = 0x80096010
-        if stateAction == 1:
+        if statePointer is not None:
             old = int.from_bytes(self.uc.mem_read(statePointer, self.width), 'little')
             if old:
                 return 0x80070057
@@ -17264,7 +18197,7 @@ class GuestDebugger:
             length = min(65535,len(text.encode('utf-16-le'))//2 + 1 if wide else len(text.encode('cp1252','replace')) + 1)
         self.post(8,thread,pointer=pointer,wide=int(wide),length=length,**data)
 
-    def exception(self, uc, em, code, flags, address, args, resume, parent, cpp, first, startFrame32=None):
+    def exception(self, uc, em, code, flags, address, args, resume, parent, cpp, first, startFrame32=None, faultContext=None):
         from ... import processExecution, processThreadState
         thread = processExecution.ensureInitialThread(uc,em)
         if resume is not None:
@@ -17272,7 +18205,7 @@ class GuestDebugger:
         if em.esp_override is not None:
             uc.reg_write(processThreadState.threadRegister('Rsp' if em.arch==64 else 'Esp'),em.esp_override)
             em.esp_override = None
-        self.post(1,thread,code=code,flags=flags,address=address,args=args,parent=parent,cpp=cpp,first=first,startFrame32=startFrame32)
+        self.post(1,thread,code=code,flags=flags,address=address,args=args,parent=parent,cpp=cpp,first=first,startFrame32=startFrame32,faultContext=faultContext)
         thread.state = 'ready'
         em.processExecutionYielded = True
         uc.emu_stop()
@@ -17288,7 +18221,7 @@ class GuestDebugger:
                 exceptions.dispatchVEH(uc,em,event['code'],event.get('flags',0),event['address'],event.get('args'),
                                        parent_record=event.get('parent',0),cpp=event.get('cpp'),debugDeclined=True,startFrame32=event.get('startFrame32'))
             else:
-                exceptions.stopUnhandledProcess(uc, em, event['code'], event['address'], event.get('args'))
+                exceptions.stopUnhandledProcess(uc, em, event['code'], event['address'], event.get('args'), context=event.get('faultContext'))
 
 
 class FailoverCluster:
@@ -19820,6 +20753,48 @@ class NativeFileProbes:
 
 class FileSupport:
     @staticmethod
+    def reportWideFileNames(em, call):
+        # A failed W call can contain a narrow path. Only substitute a spelling
+        # already recorded from narrow arguments in this process.
+        values, types, names = call[4:7]
+        if not isinstance(values, list):
+            return
+        for index, (value, kind, field) in enumerate(zip(values, types, names)):
+            if (kind not in ('LPCWSTR', 'PCWSTR') or not isinstance(value, str)
+                    or not value or ord(value[0]) <= 255
+                    or not any(word in field.lower() for word in ('path', 'file', 'directory'))):
+                continue
+            raw = value.encode('utf-16-le', errors='surrogatepass').split(b'\0', 1)[0]
+            try:
+                candidate = raw.decode('cp' + str(getattr(em, 'ansiCodePage', 1252) or 1252))
+            except (UnicodeError, LookupError):
+                continue
+            if not candidate.isprintable() or not (ntpath.dirname(candidate) or ntpath.splitext(candidate)[1]):
+                continue
+            for _, _, previous in reversed(getattr(em, 'callJournal', ())):
+                if any(text == candidate and typ in ('LPCSTR', 'LPSTR', 'PCSTR', 'PSTR')
+                       and any(word in name.lower() for word in ('path', 'file', 'directory'))
+                       for text, typ, name in zip(previous[4], previous[5], previous[6])):
+                    values[index] = candidate
+                    break
+
+    @staticmethod
+    def readFilePreview(uc, address, count):
+        from ...helper.emuHelpers import binaryToStr
+        display = hex(address)
+        if count:
+            data = bytes(uc.mem_read(address, min(count, 64)))
+            display += ' -> ' + binaryToStr(data).rstrip()
+            notes = []
+            if count > len(data):
+                notes.append('preview truncated')
+            if data.startswith(b'MZ'):
+                notes.append('Possible PE')
+            if notes:
+                display += ' [' + ', '.join(notes) + ']'
+        return display
+
+    @staticmethod
     def setLabel(em, path, label):
         volume = _fileSystem.fileVolume(em, path, True)
         limit = 22 if volume['fileSystem'].upper() in ('FAT', 'FAT12', 'FAT16', 'FAT32') else 64
@@ -19891,13 +20866,108 @@ class FileSupport:
             flags = int.from_bytes(data[4:8], 'little')
             cancel = int.from_bytes(data[8:8+width], 'little')
             callback = int.from_bytes(data[8+width:8+2*width], 'little')
-        if cancel:
-            checkVirtualBuffer(self.uc, self.em, cancel, 4, 1)
-            if int.from_bytes(self.uc.mem_read(cancel, 4), 'little'):
-                raise HandleOperationError(0xC0000120, 'guest canceled the copy', 1235)
-        if callback or flags & ~0x10001803:
-            raise HandleOperationError(0xC00000BB, 'copy progress callback or copy option is unsupported', 50)
+        if self.copyCanceled(cancel):
+            raise HandleOperationError(0xC0000120, 'guest canceled the copy', 1235)
+        if callback:
+            raise HandleOperationError(0xC00000BB, 'CopyFile2 progress messages are unsupported', 50)
+        if flags & ~0x10001803:
+            raise HandleOperationError(0xC00000BB, 'copy option is unsupported', 50)
         return transferFilePath(self.uc, self.em, source, target, flags & 1, wide, True)
+
+    def copyCanceled(self, address):
+        if not address:
+            return False
+        checkVirtualBuffer(self.uc, self.em, address, 4, 1)
+        return any(self.uc.mem_read(address, 4))
+
+    def fileProgress(self, callback, size, transferred, reason, source, target, context):
+        counters = (size, transferred, size, transferred)
+        if self.em.arch == 32:
+            counters = tuple(part for value in counters for part in (value & 0xFFFFFFFF, value >> 32))
+        return windowMessages.windowCallback(callback, counters + (1, reason, source, target, context), 'LPPROGRESS_ROUTINE')
+
+    def copyWithProgress(self, source, target, callback, context, cancel, flags, wide):
+        from ... import processThreadState
+        from .. import hookAPIs
+        from .handles import closeHandle
+        fs = _fileSystem
+        uc, em = self.uc, self.em
+        sourceHandle = targetHandle = None
+        try:
+            flags &= 0xFFFFFFFF
+            if self.copyCanceled(cancel):
+                raise fs.FileOperationError(1235, 'guest canceled the copy')
+            if flags & ~0x10001803:
+                raise fs.FileOperationError(50, 'copy option is unsupported')
+            entries = fs.resolveFileTransfer(uc, em, source, target, flags & 1, wide, True)
+            sourcePath, sourceNode, sourceName, _, targetPath, targetNode, targetName, existingName = entries
+            sourceValue = fs.createSimFile(uc, em, [0, 0x80000000, 1, 0, 3, 0, 0], wide, None, inputPath=sourcePath)
+            sourceHandle = getHandle(sourceValue)
+            sourceNode, sourceName = sourceHandle.data, sourceHandle.name
+            sourceInfo = fs.fileMetadata(sourceNode, sourceName)
+            size = sourceInfo['size']
+            version = (sourceHandle.path.casefold(), sourceInfo['id'], sourceInfo['write'], size)
+            transferred = 0
+            if existingName is not None and flags & 2:
+                existing = fs.fileMetadata(targetNode, existingName)
+                prefix = existing['size']
+                if 0 < prefix <= size and existing.get('copyRestart') == (version, prefix):
+                    sourceData = fs.simFileContents(sourceHandle)
+                    if memoryview(sourceData)[:prefix] == targetNode.files[existingName]:
+                        transferred = prefix
+            disposition = 3 if transferred else 1 if flags & 1 else 2
+            targetValue = fs.createSimFile(uc, em, [0, 0x40000080, 1, 0, disposition, 0, 0], wide, None, inputPath=targetPath)
+            targetHandle = getHandle(targetValue)
+            targetNode, targetName = targetHandle.data, targetHandle.name
+            targetInfo = targetNode.fileMetadata[targetName]
+            targetInfo.pop('copyRestart', None)
+            reason = 1
+            while True:
+                decision = 0
+                if callback:
+                    decision = (yield self.fileProgress(callback, size, transferred, reason, sourceValue, targetValue, context)) & 0xFFFFFFFF
+                if getHandle(sourceValue) is not sourceHandle or getHandle(targetValue) is not targetHandle:
+                    raise fs.FileOperationError(6, 'copy progress handle changed')
+                if self.copyCanceled(cancel):
+                    decision = 1
+                if decision in (1, 2):
+                    if decision == 1:
+                        partialPath = targetHandle.path
+                        closeHandle(targetValue)
+                        targetHandle = None
+                        fileSystemFor(em).deleteFile(partialPath, pendingOnOpen=True)
+                    elif flags & 2:
+                        targetInfo['copyRestart'] = (version, transferred)
+                    raise fs.FileOperationError(1235, 'file copy interrupted')
+                if decision == 3:
+                    callback = 0
+                elif decision != 0:
+                    raise fs.FileOperationError(87, 'invalid progress routine result')
+                if transferred == size:
+                    break
+                sourceHandle.filePos = targetHandle.filePos = transferred
+                chunk = fs.readSimFileBytes(em, sourceValue, min(size - transferred, 1024 * 1024))
+                if not chunk:
+                    raise fs.FileOperationError(38, 'source ended during copy')
+                if fs.writeSimFileBytes(em, targetValue, chunk) != len(chunk):
+                    raise fs.FileOperationError(29, 'short write during copy')
+                transferred += len(chunk)
+                reason = 0
+            if sourceNode.files[sourceName] == 'EMPTY':
+                targetNode.files[targetName] = 'EMPTY'
+            targetNode.fileAttributes[targetName] = sourceInfo['attributes']
+            targetInfo['write'] = sourceInfo['write']
+            if fs.binaryArtifacts.guestFiles is not None:
+                fs.binaryArtifacts.rememberGuestFile(targetNode, targetName)
+            hookAPIs.art.files_copy.append((sourcePath, targetPath))
+            return 1
+        except (HandleOperationError, fs.FileOperationError, UcError) as error:
+            processThreadState.setManagedLastError(uc, em, getattr(error, 'winError', getattr(error, 'code', 998)))
+            return 0
+        finally:
+            for handle in (targetHandle, sourceHandle):
+                if handle is not None and HandlesDict.get(handle.value) is handle and emuSimVals.currentProcess in handle.owners:
+                    closeHandle(handle.value)
 
     def createDirectory(self, template, destination, security, wide):
         from .sharem_filesystem import fileEntry, fileMetadata, createSimDirectory
@@ -19957,10 +21027,7 @@ class FileSupport:
                 transferFilePath(self.uc, self.em, source, target, int(not flags & 1), wide, True)
                 sourceHandle = createSimFile(self.uc, self.em, [source, 0x80000000, 7, 0, 3, 0, 0], wide, None)
                 targetHandle = createSimFile(self.uc, self.em, [target, 0x80000000, 7, 0, 3, 0, 0], wide, None)
-                values = (size, size, size, size, 1, 0, sourceHandle, targetHandle, context)
-                if self.em.arch == 32:
-                    values = tuple(part for value in values[:4] for part in (value & 0xFFFFFFFF, value >> 32)) + values[4:]
-                decision = yield windowMessages.windowCallback(callback, values, 'LPPROGRESS_ROUTINE')
+                decision = yield self.fileProgress(callback, size, size, 0, sourceHandle, targetHandle, context)
                 if decision in (1, 2):
                     if decision == 1:
                         fileSystemFor(self.em).deleteFile(PathHelpers(self.em).read(self.uc, target, wide))
@@ -27383,7 +28450,7 @@ class DisplayModes:
                         win.pop('displaySurface', None)
                     thread = win.get('thread')
                     if thread and not win.get('parent') and not win.get('messageOnly'):
-                        message = QueuedMessage(hwnd=win['hWnd'].value, message=0x7e, wparam=chosen[2], lparam=(chosen[1] << 16) | chosen[0], time_ms=em.currentTimeMs())
+                        message = QueuedMessage(hwnd=win['hWnd'].value, message=0x7e, wparam=chosen[2], lparam=(chosen[1] << 16) | chosen[0], time_ms=em.currentTimeTicks() & 0xFFFFFFFF)
                         thread.windowQueue.enqueue(message)
         return 0
 
@@ -29368,6 +30435,55 @@ class DisplayObjects:
 
 
 class RichEditControl:
+    systemAdvances = (
+        4, 4, 6, 8, 8, 11, 9, 4, 4, 4, 6, 8, 4, 4, 4, 4,
+        8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 4, 4, 8, 8, 8, 8,
+        14, 8, 10, 9, 10, 9, 8, 10, 10, 4, 7, 9, 8, 12, 10, 10,
+        9, 10, 10, 9, 8, 10, 8, 14, 9, 10, 9, 4, 4, 4, 5, 8,
+        5, 8, 8, 7, 8, 8, 4, 8, 8, 4, 4, 7, 4, 12, 8, 8,
+        8, 8, 5, 8, 4, 8, 8, 10, 8, 8, 8, 5, 4, 5, 5,
+    )
+
+    @classmethod
+    def glyphWidth(cls, character):
+        index = ord(character) - 32
+        if 0 <= index < len(cls.systemAdvances):
+            return cls.systemAdvances[index]
+        return 8
+
+    @classmethod
+    def charPosition(cls, text, index, width, wrap):
+        x = y = 0
+        limit = max(1, width - 2)
+        for token in re.finditer(r'\r\n|[\r\n]|[ \t]+|[^ \t\r\n]+', text):
+            start, end = token.span()
+            first = text[start]
+            if first in '\r\n':
+                if index < end:
+                    return 1 + x, y
+                x = 0
+                y += 16
+                continue
+            if wrap and x and first not in ' \t':
+                wordWidth = 0
+                for pos in range(start, end):
+                    wordWidth += cls.glyphWidth(text[pos])
+                    if x + wordWidth > limit:
+                        x = 0
+                        y += 16
+                        break
+            for pos in range(start, end):
+                char = text[pos]
+                advance = 48 - x % 48 if char == '\t' else cls.glyphWidth(char)
+                if wrap and x and x + advance > limit:
+                    x = 0
+                    y += 16
+                    if char == '\t':
+                        advance = 48
+                if pos == index:
+                    return 1 + x, y
+                x += advance
+        return 1 + x, y
     @staticmethod
     def register(uc, em, desktop):
         info = em.process.peDict.get('riched32.dll')
@@ -29431,6 +30547,18 @@ class RichEditControl:
 
     @classmethod
     def message(cls, uc, em, window, message, action, value):
+        if message in (0xD6, 0x426):
+            checkVirtualBuffer(uc, em, action, 8, access=2)
+            text = window['windowTitle']
+            index = windowMessages.signedWindowValue(value)
+            if index < 0 or index > len(text):
+                index = len(text)
+            width = WindowAccess(em).bounds(None, window)[2]
+            style = window.get('style', 0)
+            wrap = bool(style & 4) and not (style & 0x100080)
+            x, y = cls.charPosition(text, index, width, wrap)
+            uc.mem_write(action, pack('<ii', x, y))
+            return 0
         if message == 0xD0:
             window['wordBreakProc'] = value
             return 0
@@ -30351,7 +31479,7 @@ class WindowAccess:
         desktop = self.desktop(uc)
         thread = windowMessages.getWindowThread(uc, self.em)
         while True:
-            if thread.sentMessages or windowMessages.selectWindowMessage(thread, desktop, 0, 0, 0, False) is not None:
+            if thread.sentMessages or windowMessages.selectWindowMessage(thread, desktop, 0, 0, 0, False, probe=True) is not None:
                 return 1
             yield {'wait': {'kind': 'get', 'desktop': desktop, 'hwnd': 0, 'minimum': 0, 'maximum': 0}}
 
@@ -34151,7 +35279,7 @@ class RpcProxyFactory:
     @classmethod
     def registry(cls, runtime, module, files, proxyId, remove):
         from ... import processLoader
-        from .registry import RegKey, findRegistryKey, setRegistryRawValue
+        from .registry import RegKey, RegistryClassesKey, findRegistryKey, setRegistryRawValue
         if not module or not files:
             return 0x80070057
         image = processLoader.findLoadedProcessModule(runtime.em, address=module)
@@ -34160,11 +35288,12 @@ class RpcProxyFactory:
         path = processLoader.loadedModulePath(runtime.em, image)
         entries = cls.interfaces(runtime, files)
         classId = cls.guidName(runtime.readMemory(proxyId, 16) if proxyId else next(iter(entries)))
-        base = 'HKEY_CLASSES_ROOT\\CLSID\\' + classId
+        use32 = runtime.em.arch == 32
+        base = RegistryClassesKey.viewPath('HKEY_CLASSES_ROOT\\CLSID\\' + classId, use32)
         server = base + '\\InprocServer32'
         groups = [(server, path, [(base, '', 'PSFactoryBuffer'), (server, '', path), (server, 'ThreadingModel', 'Both')])]
         for iid, (name, slots) in entries.items():
-            iface = 'HKEY_CLASSES_ROOT\\Interface\\' + cls.guidName(iid)
+            iface = RegistryClassesKey.viewPath('HKEY_CLASSES_ROOT\\Interface\\' + cls.guidName(iid), use32)
             owner = iface + '\\ProxyStubClsid32'
             values = [(owner, '', classId), (iface + '\\NumMethods', '', str(slots))]
             if name is not None:
@@ -34703,8 +35832,7 @@ class OleFont:
         for name, types, names in [('get_hFont', ('HFONT *',), ('value',)), ('Clone', ('IFont **',), ('output',)), ('IsEqual', ('IFont *',), ('other',)), ('SetRatio', ('LONG', 'LONG'), ('logical', 'himetric')), ('QueryTextMetrics', ('TEXTMETRICOLE *',), ('output',)), ('AddRefHfont', ('HFONT',), ('font',)), ('ReleaseHfont', ('HFONT',), ('font',)), ('SetHdc', ('HDC',), ('dc',))]:
             methods.append(ComMethod(name, types, names, partial(cls.invoke, name, '')))
         runtime.registerInterface(cls.iid, 'IFont', methods)
-        if runtime.iidBytes('00020400-0000-0000-c000-000000000046') not in runtime.interfaces:
-            runtime.registerInterface('00020400-0000-0000-c000-000000000046', 'IDispatch', (ComMethod('GetTypeInfoCount', ('UINT *',), ('output',), partial(cls.dispatch, 'count')), ComMethod('GetTypeInfo', ('UINT', 'LCID', 'ITypeInfo **'), ('index', 'locale', 'output'), partial(cls.dispatch, 'info')), ComMethod('GetIDsOfNames', ('REFIID', 'LPOLESTR *', 'UINT', 'LCID', 'DISPID *'), ('iid', 'names', 'count', 'locale', 'output'), partial(cls.dispatch, 'names')), ComMethod('Invoke', ('DISPID', 'REFIID', 'LCID', 'WORD', 'DISPPARAMS *', 'VARIANT *', 'EXCEPINFO *', 'UINT *'), ('id', 'iid', 'locale', 'flags', 'parameters', 'result', 'exception', 'argumentError'), partial(cls.dispatch, 'invoke'))))
+        AutomationSupport.registerDispatch(runtime)
         runtime.registerInterface(cls.dispatchIid, 'IFontDisp', (), baseIid='00020400-0000-0000-c000-000000000046')
 
     @classmethod
@@ -34968,6 +36096,728 @@ class WinEvents:
         return 0
 
 
+class MsxmlTree:
+    byteLimit = 8 * 1024 * 1024
+    nodeLimit = 100000
+    depthLimit = 128
+
+    def __init__(self, document):
+        self.document = document
+        self.nodes = []
+        self.indices = {}
+        pending = [document]
+        while pending:
+            node = pending.pop()
+            self.indices[id(node)] = len(self.nodes)
+            self.nodes.append(node)
+            pending.extend(reversed(node.childNodes))
+            if node.nodeType == node.ELEMENT_NODE:
+                pending.extend(reversed(list(node.attributes.values())))
+
+    def __deepcopy__(self, memo):
+        return self
+
+    @staticmethod
+    def empty():
+        from xml.dom.minidom import Document
+        return MsxmlTree(Document())
+
+    @staticmethod
+    def text(node):
+        if node.nodeType in (2, 3, 4, 7, 8):
+            return node.nodeValue
+        pieces = []
+        pending = list(reversed(node.childNodes))
+        while pending:
+            child = pending.pop()
+            if child.nodeType in (3, 4):
+                pieces.append(child.data)
+            else:
+                pending.extend(reversed(child.childNodes))
+        return ''.join(pieces)
+
+    @staticmethod
+    def descendants(node):
+        pending = list(reversed(node.childNodes))
+        while pending:
+            child = pending.pop()
+            yield child
+            pending.extend(reversed(child.childNodes))
+
+
+class MsxmlReader:
+    def __init__(self, preserve):
+        from xml.dom.expatbuilder import ExpatBuilderNS
+        self.builder = ExpatBuilderNS()
+        self.depth = 0
+        self.count = 0
+        self.preserve = [preserve]
+
+    def charge(self, count=1):
+        self.count += count
+        if self.count > MsxmlTree.nodeLimit:
+            raise ValueError('XML node limit exceeded')
+
+    @staticmethod
+    def rejectDeclaration(*args):
+        raise ValueError('DTD processing is unavailable')
+
+    def start(self, name, attributes):
+        self.charge(1 + len(attributes) // 2)
+        self.depth += 1
+        if self.depth > MsxmlTree.depthLimit:
+            raise ValueError('XML nesting limit exceeded')
+        self.builder.start_element_handler(name, attributes)
+        policy = self.builder.curNode.getAttributeNS('http://www.w3.org/XML/1998/namespace', 'space')
+        self.preserve.append(True if policy == 'preserve' else self.preserve[0] if policy == 'default' else self.preserve[-1])
+
+    def end(self, name):
+        if not self.preserve.pop():
+            parent = self.builder.curNode
+            for child in list(parent.childNodes):
+                if child.nodeType == child.TEXT_NODE and not child.data.strip(' \t\r\n'):
+                    parent.removeChild(child)
+        self.builder.end_element_handler(name)
+        self.depth -= 1
+
+    def characters(self, value):
+        self.charge()
+        self.builder.character_data_handler_cdata(value)
+
+    def comment(self, value):
+        self.charge()
+        self.builder.comment_handler(value)
+
+    def instruction(self, target, value):
+        self.charge()
+        self.builder.pi_handler(target, value)
+
+    def parse(self, raw):
+        if len(raw) > MsxmlTree.byteLimit:
+            raise ValueError('XML input limit exceeded')
+        parser = self.builder.getParser()
+        parser.StartDoctypeDeclHandler = self.rejectDeclaration
+        parser.ExternalEntityRefHandler = self.rejectDeclaration
+        parser.StartElementHandler = self.start
+        parser.EndElementHandler = self.end
+        parser.CharacterDataHandler = self.characters
+        parser.CommentHandler = self.comment
+        parser.ProcessingInstructionHandler = self.instruction
+        try:
+            return MsxmlTree(self.builder.parseString(raw))
+        finally:
+            parser.StartElementHandler = parser.EndElementHandler = parser.CharacterDataHandler = parser.CommentHandler = parser.ProcessingInstructionHandler = None
+            self.builder = None
+
+
+class MsxmlDom:
+    dispatchIid = '00020400-0000-0000-c000-000000000046'
+    interfaces = {
+        'IXMLDOMNode': ('2933bf80-7b36-11d2-b20e-00c04f983e60', 'IDispatch', (
+            ('get_nodeName', ('BSTR *',), ('p',)),
+            ('get_nodeValue', ('VARIANT *',), ('var1',)),
+            ('put_nodeValue', ('VARIANT',), ('var1',)),
+            ('get_nodeType', ('DOMNodeType *',), ('domNodeType',)),
+            ('get_parentNode', ('IXMLDOMNode **',), ('parent',)),
+            ('get_childNodes', ('IXMLDOMNodeList **',), ('outList',)),
+            ('get_firstChild', ('IXMLDOMNode **',), ('domNode',)),
+            ('get_lastChild', ('IXMLDOMNode **',), ('domNode',)),
+            ('get_previousSibling', ('IXMLDOMNode **',), ('domNode',)),
+            ('get_nextSibling', ('IXMLDOMNode **',), ('domNode',)),
+            ('get_attributes', ('IXMLDOMNamedNodeMap **',), ('attributeMap',)),
+            ('insertBefore', ('IXMLDOMNode *', 'VARIANT', 'IXMLDOMNode **'), ('newNode', 'var1', 'outOldNode')),
+            ('replaceChild', ('IXMLDOMNode *', 'IXMLDOMNode *', 'IXMLDOMNode **'), ('newNode', 'oldNode', 'outOldNode')),
+            ('removeChild', ('IXMLDOMNode *', 'IXMLDOMNode **'), ('domNode', 'oldNode')),
+            ('appendChild', ('IXMLDOMNode *', 'IXMLDOMNode **'), ('newNode', 'outNewNode')),
+            ('hasChildNodes', ('VARIANT_BOOL *',), ('pbool',)),
+            ('get_ownerDocument', ('IXMLDOMDocument **',), ('domDocument',)),
+            ('cloneNode', ('VARIANT_BOOL', 'IXMLDOMNode **'), ('pbool', 'outNode')),
+            ('get_nodeTypeString', ('BSTR *',), ('p',)),
+            ('get_text', ('BSTR *',), ('p',)),
+            ('put_text', ('BSTR',), ('p',)),
+            ('get_specified', ('VARIANT_BOOL *',), ('pbool',)),
+            ('get_definition', ('IXMLDOMNode **',), ('domNode',)),
+            ('get_nodeTypedValue', ('VARIANT *',), ('var1',)),
+            ('put_nodeTypedValue', ('VARIANT',), ('var1',)),
+            ('get_dataType', ('VARIANT *',), ('var1',)),
+            ('put_dataType', ('BSTR',), ('p',)),
+            ('get_xml', ('BSTR *',), ('p',)),
+            ('transformNode', ('IXMLDOMNode *', 'BSTR *'), ('domNode', 'p')),
+            ('selectNodes', ('BSTR', 'IXMLDOMNodeList **'), ('p', 'outList')),
+            ('selectSingleNode', ('BSTR', 'IXMLDOMNode **'), ('p', 'outNode')),
+            ('get_parsed', ('VARIANT_BOOL *',), ('pbool',)),
+            ('get_namespaceURI', ('BSTR *',), ('p',)),
+            ('get_prefix', ('BSTR *',), ('p',)),
+            ('get_baseName', ('BSTR *',), ('p',)),
+            ('transformNodeToObject', ('IXMLDOMNode *', 'VARIANT'), ('domNode', 'var1')),
+        )),
+        'IXMLDOMDocument': ('2933bf81-7b36-11d2-b20e-00c04f983e60', 'IXMLDOMNode', (
+            ('get_doctype', ('IXMLDOMDocumentType **',), ('docType',)),
+            ('get_implementation', ('IXMLDOMImplementation **',), ('impl',)),
+            ('get_documentElement', ('IXMLDOMElement **',), ('domElement',)),
+            ('putref_documentElement', ('IXMLDOMElement *',), ('domElement',)),
+            ('createElement', ('BSTR', 'IXMLDOMElement **'), ('p', 'domElement')),
+            ('createDocumentFragment', ('IXMLDOMDocumentFragment **',), ('docFrag',)),
+            ('createTextNode', ('BSTR', 'IXMLDOMText **'), ('p', 'text')),
+            ('createComment', ('BSTR', 'IXMLDOMComment **'), ('p', 'comment')),
+            ('createCDATASection', ('BSTR', 'IXMLDOMCDATASection **'), ('p', 'cdata')),
+            ('createProcessingInstruction', ('BSTR', 'BSTR', 'IXMLDOMProcessingInstruction **'), ('target', 'data', 'pi')),
+            ('createAttribute', ('BSTR', 'IXMLDOMAttribute **'), ('p', 'attribute')),
+            ('createEntityReference', ('BSTR', 'IXMLDOMEntityReference **'), ('p', 'entityRef')),
+            ('getElementsByTagName', ('BSTR', 'IXMLDOMNodeList **'), ('p', 'resultList')),
+            ('createNode', ('VARIANT', 'BSTR', 'BSTR', 'IXMLDOMNode **'), ('var', 'name', 'uri', 'node')),
+            ('nodeFromID', ('BSTR', 'IXMLDOMNode **'), ('id', 'node')),
+            ('load', ('VARIANT', 'VARIANT_BOOL *'), ('var1', 'pbool')),
+            ('get_readyState', ('LONG *',), ('value',)),
+            ('get_parseError', ('IXMLDOMParseError **',), ('err',)),
+            ('get_url', ('BSTR *',), ('p',)),
+            ('get_async', ('VARIANT_BOOL *',), ('pbool',)),
+            ('put_async', ('VARIANT_BOOL',), ('pbool',)),
+            ('abort', (), ()),
+            ('loadXML', ('BSTR', 'VARIANT_BOOL *'), ('p', 'pbool')),
+            ('save', ('VARIANT',), ('var1',)),
+            ('get_validateOnParse', ('VARIANT_BOOL *',), ('pbool',)),
+            ('put_validateOnParse', ('VARIANT_BOOL',), ('pbool',)),
+            ('get_resolveExternals', ('VARIANT_BOOL *',), ('pbool',)),
+            ('put_resolveExternals', ('VARIANT_BOOL',), ('pbool',)),
+            ('get_preserveWhiteSpace', ('VARIANT_BOOL *',), ('pbool',)),
+            ('put_preserveWhiteSpace', ('VARIANT_BOOL',), ('pbool',)),
+            ('put_onreadystatechange', ('VARIANT',), ('var1',)),
+            ('put_ondataavailable', ('VARIANT',), ('var1',)),
+            ('put_ontransformnode', ('VARIANT',), ('var1',)),
+        )),
+        'IXMLDOMDocument2': ('2933bf95-7b36-11d2-b20e-00c04f983e60', 'IXMLDOMDocument', (
+            ('get_namespaces', ('IXMLDOMSchemaCollection **',), ('schemaCollection',)),
+            ('get_schemas', ('VARIANT *',), ('var1',)),
+            ('putref_schemas', ('VARIANT',), ('var1',)),
+            ('validate', ('IXMLDOMParseError **',), ('err',)),
+            ('setProperty', ('BSTR', 'VARIANT'), ('p', 'var')),
+            ('getProperty', ('BSTR', 'VARIANT *'), ('p', 'var')),
+        )),
+        'IXMLDOMElement': ('2933bf86-7b36-11d2-b20e-00c04f983e60', 'IXMLDOMNode', (
+            ('get_tagName', ('BSTR *',), ('p',)),
+            ('getAttribute', ('BSTR', 'VARIANT *'), ('p', 'var')),
+            ('setAttribute', ('BSTR', 'VARIANT'), ('p', 'var')),
+            ('removeAttribute', ('BSTR',), ('p',)),
+            ('getAttributeNode', ('BSTR', 'IXMLDOMAttribute **'), ('p', 'attributeNode')),
+            ('setAttributeNode', ('IXMLDOMAttribute *', 'IXMLDOMAttribute **'), ('domAttribute', 'attributeNode')),
+            ('removeAttributeNode', ('IXMLDOMAttribute *', 'IXMLDOMAttribute **'), ('domAttribute', 'attributeNode')),
+            ('getElementsByTagName', ('BSTR', 'IXMLDOMNodeList **'), ('p', 'resultList')),
+            ('normalize', (), ()),
+        )),
+        'IXMLDOMAttribute': ('2933bf85-7b36-11d2-b20e-00c04f983e60', 'IXMLDOMNode', (
+            ('get_name', ('BSTR *',), ('p',)),
+            ('get_value', ('VARIANT *',), ('var1',)),
+            ('put_value', ('VARIANT',), ('var1',)),
+        )),
+        'IXMLDOMNodeList': ('2933bf82-7b36-11d2-b20e-00c04f983e60', 'IDispatch', (
+            ('get_item', ('LONG', 'IXMLDOMNode **'), ('lIndex', 'outNode')),
+            ('get_length', ('LONG *',), ('lLength',)),
+            ('nextNode', ('IXMLDOMNode **',), ('outNode',)),
+            ('reset', (), ()),
+            ('get__newEnum', ('IUnknown **',), ('ppUnk',)),
+        )),
+        'IXMLDOMNamedNodeMap': ('2933bf83-7b36-11d2-b20e-00c04f983e60', 'IDispatch', (
+            ('getNamedItem', ('BSTR', 'IXMLDOMNode **'), ('p', 'outNode')),
+            ('setNamedItem', ('IXMLDOMNode *', 'IXMLDOMNode **'), ('newNode', 'outNode')),
+            ('removeNamedItem', ('BSTR', 'IXMLDOMNode **'), ('p', 'outNode')),
+            ('get_item', ('LONG', 'IXMLDOMNode **'), ('lIndex', 'outNode')),
+            ('get_length', ('LONG *',), ('lLength',)),
+            ('getQualifiedItem', ('BSTR', 'BSTR', 'IXMLDOMNode **'), ('name', 'uri', 'outNode')),
+            ('removeQualifiedItem', ('BSTR', 'BSTR', 'IXMLDOMNode **'), ('name', 'uri', 'outNode')),
+            ('nextNode', ('IXMLDOMNode **',), ('outNode',)),
+            ('reset', (), ()),
+            ('get__newEnum', ('IUnknown **',), ('ppUnk',)),
+        )),
+        'IXMLDOMParseError': ('3efaa426-272f-11d2-836f-0000f87a7782', 'IDispatch', (
+            ('get_errorCode', ('LONG *',), ('errCode',)),
+            ('get_url', ('BSTR *',), ('p',)),
+            ('get_reason', ('BSTR *',), ('p',)),
+            ('get_srcText', ('BSTR *',), ('p',)),
+            ('get_line', ('LONG *',), ('lineNo',)),
+            ('get_linepos', ('LONG *',), ('linePos',)),
+            ('get_filepos', ('LONG *',), ('filePos',)),
+        )),
+    }
+
+    nodeKinds = {1: 'IXMLDOMElement', 2: 'IXMLDOMAttribute'}
+    nodeTypeNames = {1: 'element', 2: 'attribute', 3: 'text', 4: 'cdatasection', 7: 'processinginstruction', 8: 'comment', 9: 'document'}
+    options = {'async': True, 'validateOnParse': True, 'resolveExternals': True, 'preserveWhiteSpace': False}
+
+    def __init__(self, kind, owner=0, tree=None, index=0, items=()):
+        self.kind, self.owner, self.tree, self.index = kind, owner, tree, index
+        self.items, self.cursor = tuple(items), 0
+
+    @classmethod
+    def create(cls, runtime):
+        from functools import partial
+        from .comHelper import ComMethod
+        AutomationSupport.registerDispatch(runtime)
+        for name, (iid, parent, slots) in cls.interfaces.items():
+            if runtime.iidBytes(iid) not in runtime.interfaces:
+                base = cls.dispatchIid if parent == 'IDispatch' else cls.interfaces[parent][0]
+                methods = [ComMethod(method, types, names, partial(cls.invoke, name, method)) for method, types, names in slots]
+                runtime.registerInterface(iid, name, methods, baseIid=base)
+        view = cls('IXMLDOMDocument2', tree=MsxmlTree.empty())
+        pointer = runtime.createObject(cls.interfaces[view.kind][0])
+        view.owner, view.cache, view.settings = pointer, {}, dict(cls.options)
+        view.url, view.ready, view.error = '', 0, (0, '', '', 0, 0)
+        view.language, view.namespaces, view.namespaceText = 'XSLPattern', {}, ''
+        runtime.getObject(pointer)['data'] = view
+        return pointer
+
+    @staticmethod
+    def dispose(runtime, obj):
+        view = obj['data']
+        owner = runtime.getObject(view.owner)
+        if view.kind in ('IXMLDOMElement', 'IXMLDOMAttribute', 'IXMLDOMNode'):
+            owner['data'].cache.pop((view.tree, view.index), None)
+        runtime.release(owner, [])
+
+    def makeView(self, runtime, kind, requested, tree, index=0, items=(), error=None):
+        owner = runtime.getObject(self.owner)
+        shared = kind in ('IXMLDOMElement', 'IXMLDOMAttribute', 'IXMLDOMNode')
+        pointer = owner['data'].cache.get((tree, index)) if shared else None
+        if pointer is not None:
+            obj = runtime.getObject(pointer)
+            runtime.addRef(obj, [])
+        else:
+            pointer = runtime.createObject(self.interfaces[kind][0], onDestroy=MsxmlDom.dispose)
+            obj = runtime.getObject(pointer)
+            obj['data'] = MsxmlDom(kind, self.owner, tree, index, items)
+            if error is not None:
+                obj['data'].error = error
+            runtime.addRef(owner, [])
+            if shared:
+                owner['data'].cache[tree, index] = pointer
+        return obj['interfaces'][runtime.iidBytes(self.interfaces[requested][0])]
+
+    def nodeOut(self, runtime, output, node, requested='IXMLDOMNode'):
+        runtime.writePointer(output, 0)
+        if node is None:
+            return 1
+        if node.nodeType == node.DOCUMENT_NODE:
+            owner = runtime.getObject(self.owner)
+            if owner['data'].tree is not self.tree:
+                return 1
+            runtime.addRef(owner, [])
+            pointer = owner['interfaces'][runtime.iidBytes(self.interfaces[requested][0])]
+        else:
+            pointer = self.makeView(runtime, self.nodeKinds.get(node.nodeType, 'IXMLDOMNode'), requested, self.tree, self.tree.indices[id(node)])
+        runtime.writePointer(output, pointer)
+        return 0
+
+    def listOut(self, runtime, output, nodes, kind='IXMLDOMNodeList'):
+        runtime.writePointer(output, 0)
+        items = [self.tree.indices[id(node)] for node in nodes]
+        runtime.writePointer(output, self.makeView(runtime, kind, kind, self.tree, items=items))
+        return 0
+
+    @staticmethod
+    def bstr(runtime, address):
+        if not address:
+            return ''
+        length = int.from_bytes(runtime.readMemory(address - 4, 4), 'little')
+        if length & 1 or length > MsxmlTree.byteLimit:
+            raise AutomationError(0x80070057, 'invalid XML string length')
+        return runtime.readMemory(address, length).decode('utf-16-le', 'surrogatepass') if length else ''
+
+    @staticmethod
+    def stringOut(runtime, output, value):
+        runtime.writePointer(output, 0)
+        if value is None:
+            return 1
+        value = AutomationValues(runtime.uc, runtime.em).rawString(value)
+        runtime.writePointer(output, value)
+        return 0
+
+    @staticmethod
+    def variantOut(runtime, output, vt, value=0):
+        size = 24 if runtime.arch == 64 else 16
+        runtime.writeMemory(output, bytes(size))
+        if vt == 8:
+            value = AutomationValues(runtime.uc, runtime.em).rawString(value)
+        runtime.writeMemory(output, pack('<H', vt) + bytes(6) + int(value).to_bytes(8, 'little') + bytes(size - 16))
+        return 0
+
+    @staticmethod
+    def variant(runtime, value):
+        raw = value.to_bytes(16, 'little') if runtime.arch == 32 else runtime.readMemory(value, 24)
+        vt = int.from_bytes(raw[:2], 'little')
+        pointer = int.from_bytes(raw[8:8 + runtime.ptrSize], 'little')
+        if vt & 0x4000 and (vt & ~0x4000) in (8, 9, 13, 0x2011):
+            pointer = int.from_bytes(runtime.readMemory(pointer, runtime.ptrSize), 'little')
+            vt &= ~0x4000
+        return vt, pointer
+
+    @staticmethod
+    def fileBytes(runtime, path):
+        if not path or '\x00' in path:
+            raise ValueError('invalid XML file path')
+        if re.match(r'^[A-Za-z][A-Za-z0-9+.-]*:', path) and not ntpath.splitdrive(path)[0]:
+            url = urllib.parse.urlsplit(path)
+            if url.scheme.lower() != 'file' or url.netloc.lower() not in ('', 'localhost'):
+                raise ValueError('XML source is not a local guest file')
+            path = urllib.parse.unquote(url.path)
+            if re.match(r'^/[A-Za-z]:', path):
+                path = path[1:]
+        if path.startswith(('\\\\', '//')):
+            raise ValueError('XML source is not a local guest file')
+        return OleServices.readFile(runtime, path)
+
+    def source(self, runtime, value):
+        vt, pointer = self.variant(runtime, value)
+        if vt == 8:
+            path = self.bstr(runtime, pointer)
+            return self.fileBytes(runtime, path), path
+        if vt == 0x2011:
+            width = runtime.ptrSize
+            header = 24 if width == 8 else 16
+            data = runtime.readMemory(pointer, header + 8)
+            count = int.from_bytes(data[header:header + 4], 'little')
+            if int.from_bytes(data[:2], 'little') != 1 or int.from_bytes(data[4:8], 'little') != 1 or count > MsxmlTree.byteLimit:
+                raise ValueError('invalid XML byte array')
+            address = int.from_bytes(data[header-width:header], 'little')
+            return (runtime.readMemory(address, count) if count else b''), ''
+        if vt in (9, 13) and pointer in runtime.views:
+            view = runtime.getObject(pointer)['data']
+            if isinstance(view, MsxmlDom) and view.kind == 'IXMLDOMDocument2':
+                return view.tree.document.toxml(), ''
+            if isinstance(view, MemoryStream):
+                raw = OleServices.streamBytes(runtime, pointer)
+                start = view.position
+                view.position = max(start, len(raw))
+                return raw[start:], ''
+        raise AutomationError(0x80070057, 'unsupported XML source variant')
+
+    def load(self, runtime, method, source, output):
+        from xml.parsers.expat import ExpatError
+        from .sharem_filesystem import FileOperationError
+        if not output:
+            return 0x80070057
+        runtime.writeMemory(output, bytes(2))
+        self.ready, self.error, self.url = 1, (0, '', '', 0, 0), ''
+        try:
+            raw, self.url = (self.bstr(runtime, source), '') if method == 'loadXML' else self.source(runtime, source)
+            self.tree = MsxmlReader(self.settings['preserveWhiteSpace']).parse(raw)
+        except (ExpatError, ValueError, UnicodeError, LookupError, OSError, FileOperationError, StorageError, AutomationError) as error:
+            self.tree = MsxmlTree.empty()
+            self.error = (getattr(error, 'hresult', 0x80004005), str(error), self.url, getattr(error, 'lineno', 0), getattr(error, 'offset', -1) + 1)
+            return getattr(error, 'hresult', 1) if isinstance(error, AutomationError) else 1
+        finally:
+            self.ready = 4
+        runtime.writeMemory(output, b'\xff\xff')
+        return 0
+
+    @staticmethod
+    def nameMatches(node, name, document):
+        if name == '*':
+            return True
+        if ':' in name:
+            prefix, local = name.split(':', 1)
+            if prefix not in document.namespaces:
+                if document.language == 'XSLPattern':
+                    return node.nodeName == name
+                raise AutomationError(0x80004005, 'undeclared XPath prefix')
+            return node.localName == local and node.namespaceURI == document.namespaces[prefix]
+        return node.nodeName == name and (document.language == 'XSLPattern' or not node.namespaceURI)
+
+    def select(self, node, query, document):
+        query = query.strip()
+        if not query or len(query) > 4096:
+            raise AutomationError(0x80004005, 'invalid XML selection')
+        arms = []
+        quoted = ''
+        start = 0
+        for index, character in enumerate(query):
+            if quoted:
+                if character == quoted:
+                    quoted = ''
+            elif character in ('"', "'"):
+                quoted = character
+            elif character == '|':
+                arms.append(query[start:index].strip())
+                start = index + 1
+        arms.append(query[start:].strip())
+        if quoted or not all(arms) or len(arms) > 64:
+            raise AutomationError(0x80004005, 'invalid XML selection')
+        selected = {}
+        budget = [1000000]
+        for arm in arms:
+            for item in self.selectPath(node, arm, document, budget):
+                selected[self.tree.indices[id(item)]] = item
+        return [selected[index] for index in sorted(selected)]
+
+    def selectPath(self, node, query, document, budget):
+        from itertools import chain
+        if query == '.':
+            return [node]
+        if query == '/':
+            return [self.tree.document]
+        if query.startswith('/'):
+            nodes = [self.tree.document]
+        else:
+            nodes = [node]
+            query = query[1:] if query.startswith('./') else '/' + query
+        steps = re.findall(r"(/+)([^/\[\]]+(?:\[(?:[0-9]+|@[\w:.\-]+(?:\s*=\s*(?:'[^']*'|\"[^\"]*\"))?)\])?)", query)
+        if not steps or ''.join(axis + step for axis, step in steps) != query or len(steps) > 64:
+            raise AutomationError(0x80004001, 'unsupported XML selection')
+        for axis, step in steps:
+            term, _, predicate = step.partition('[')
+            predicate = predicate[:-1]
+            if axis not in ('/', '//') or not re.fullmatch(r'(?:\.|\.\.|text\(\)|node\(\)|@?(?:\*|[^\W\d][\w.\-]*(?::[^\W\d][\w.\-]*)?))', term):
+                raise AutomationError(0x80004001, 'unsupported XML selection')
+            selected = {}
+            visited = set()
+            for parent in nodes:
+                if id(parent) in visited:
+                    continue
+                contexts = chain((parent,), MsxmlTree.descendants(parent)) if axis == '//' else (parent,)
+                for origin in contexts:
+                    if id(origin) in visited:
+                        continue
+                    visited.add(id(origin))
+                    if term == '.':
+                        matches = [origin]
+                    elif term == '..':
+                        matches = [origin.parentNode] if origin.parentNode is not None else []
+                    elif term.startswith('@'):
+                        matches = [n for n in origin.attributes.values() if self.nameMatches(n, term[1:], document)] if origin.nodeType == 1 else []
+                    elif term in ('text()', 'node()'):
+                        matches = [n for n in origin.childNodes if term == 'node()' or n.nodeType in (3,4)]
+                    else:
+                        matches = [n for n in origin.childNodes if n.nodeType == 1 and self.nameMatches(n, term, document)]
+                    budget[0] -= 1 + len(origin.childNodes) + len(matches)
+                    if budget[0] < 0:
+                        raise AutomationError(0x80004005, 'XML selection limit exceeded')
+                    if predicate.isdecimal():
+                        index = int(predicate) - 1
+                        matches = matches[index:index + 1] if index >= 0 else []
+                    elif predicate:
+                        attr, sep, val = predicate[1:].partition('=')
+                        key = attr.strip()
+                        matches = [n for n in matches if n.nodeType == 1 and n.hasAttribute(key) and (not sep or n.getAttribute(key) == val.strip()[1:-1])]
+                    selected.update((self.tree.indices[id(n)], n) for n in matches)
+            nodes = [selected[i] for i in sorted(selected)]
+        return nodes
+
+    def documentMethod(self, runtime, name, args):
+        if name.startswith(('get_', 'put_')) and name[4:] in self.settings:
+            option = name[4:]
+            if name.startswith('put_'):
+                self.settings[option] = bool(args[0] & 0xffff)
+            else:
+                runtime.writeMemory(args[0], pack('<h', -1 if self.settings[option] else 0))
+            return 0
+        if name in ('load', 'loadXML'):
+            return self.load(runtime, name, *args)
+        if name == 'get_documentElement':
+            return self.nodeOut(runtime, args[0], self.tree.document.documentElement, 'IXMLDOMElement')
+        if name == 'get_readyState':
+            runtime.writeMemory(args[0], pack('<i', self.ready))
+            return 0
+        if name == 'get_url':
+            return self.stringOut(runtime, args[0], self.url)
+        if name == 'get_parseError':
+            runtime.writePointer(args[0], 0)
+            pointer = self.makeView(runtime, 'IXMLDOMParseError', 'IXMLDOMParseError', None, error=self.error)
+            runtime.writePointer(args[0], pointer)
+            return 0
+        if name == 'get_doctype':
+            return self.nodeOut(runtime, args[0], None)
+        if name == 'abort':
+            return 0
+        if name in ('getProperty', 'setProperty'):
+            key = self.bstr(runtime, args[0]).casefold()
+            if key not in ('selectionlanguage','selectionnamespaces'):
+                return 0x80004001
+            if name == 'getProperty':
+                return self.variantOut(runtime, args[1], 8, self.language if key == 'selectionlanguage' else self.namespaceText)
+            vt, pointer = self.variant(runtime, args[1])
+            if vt != 8:
+                return 0x80070057
+            value = self.bstr(runtime, pointer)
+            if key == 'selectionlanguage':
+                modes = {'xpath':'XPath', 'xslpattern':'XSLPattern'}
+                if value.casefold() not in modes:
+                    return 0x80070057
+                self.language = modes[value.casefold()]
+            else:
+                tokens = re.findall(r"""\s*xmlns:([\w.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""", value)
+                if len(value) > 4096 or re.sub(r"""\s*xmlns:[\w.-]+\s*=\s*(?:"[^"]*"|'[^']*')""", '', value).strip():
+                    return 0x80070057
+                self.namespaceText, self.namespaces = value, {p: a or b for p, a, b in tokens}
+            return 0
+        return 0x80004001
+
+    def nodeMethod(self, runtime, name, args):
+        node = self.tree.nodes[self.index]
+        owner = runtime.getObject(self.owner)
+        if name in ('get_nodeName','get_tagName','get_name'):
+            return self.stringOut(runtime, args[0], node.nodeName)
+        if name in ('get_text','get_xml'):
+            if name == 'get_text':
+                text = self.tree.text(node)
+            elif node.nodeType == 9:
+                text = ''.join(n.toxml() for n in node.childNodes)
+            elif node.nodeType == 2:
+                from xml.sax.saxutils import quoteattr
+                text = node.name + '=' + quoteattr(node.value)
+            else:
+                text = node.toxml()
+            return self.stringOut(runtime, args[0], text)
+        if name in ('get_nodeValue','get_value','get_nodeTypedValue'):
+            value = self.tree.text(node) if name == 'get_nodeTypedValue' and node.nodeType == 1 else node.nodeValue
+            self.variantOut(runtime, args[0], 1 if value is None else 8, 0 if value is None else value)
+            return 1 if value is None else 0
+        if name in ('get_prefix','get_baseName','get_namespaceURI','get_nodeTypeString'):
+            value = {'get_prefix':node.prefix, 'get_baseName':node.localName, 'get_namespaceURI':node.namespaceURI, 'get_nodeTypeString':self.nodeTypeNames.get(node.nodeType)}[name]
+            return self.stringOut(runtime, args[0], value)
+        if name == 'get_nodeType':
+            runtime.writeMemory(args[0], pack('<i', node.nodeType))
+            return 0
+        if name in ('get_firstChild','get_lastChild','get_nextSibling','get_previousSibling','get_parentNode'):
+            return self.nodeOut(runtime, args[0], getattr(node, name[4:]))
+        if name in ('get_parsed','get_specified','hasChildNodes'):
+            value = bool(node.childNodes) if name == 'hasChildNodes' else True
+            runtime.writeMemory(args[0], pack('<h', -1 if value else 0))
+            return 0
+        if name == 'get_ownerDocument':
+            runtime.writePointer(args[0], 0)
+            if node.nodeType == 9:
+                return 1
+            runtime.addRef(owner, [])
+            runtime.writePointer(args[0], owner['interfaces'][runtime.iidBytes(self.interfaces['IXMLDOMDocument'][0])])
+            return 0
+        if name == 'get_childNodes':
+            return self.listOut(runtime, args[0], node.childNodes)
+        if name == 'get_attributes':
+            if node.nodeType != 1:
+                return self.nodeOut(runtime, args[0], None)
+            return self.listOut(runtime, args[0], node.attributes.values(), 'IXMLDOMNamedNodeMap')
+        if name in ('getAttribute', 'getAttributeNode'):
+            if not args[0]:
+                return 0x80070057
+            attr = node.getAttributeNode(self.bstr(runtime, args[0]))
+            if name == 'getAttributeNode':
+                return self.nodeOut(runtime, args[1], attr, 'IXMLDOMAttribute')
+            self.variantOut(runtime, args[1], 1 if attr is None else 8, 0 if attr is None else attr.value)
+            return 1 if attr is None else 0
+        if name == 'getElementsByTagName':
+            return self.listOut(runtime, args[1], node.getElementsByTagName(self.bstr(runtime, args[0])))
+        if name in ('selectSingleNode','selectNodes'):
+            runtime.writePointer(args[1], 0)
+            nodes = self.select(node, self.bstr(runtime, args[0]), owner['data'])
+            if name == 'selectNodes':
+                return self.listOut(runtime, args[1], nodes)
+            return self.nodeOut(runtime, args[1], nodes[0] if nodes else None)
+        return 0x80004001
+
+    def collectionMethod(self, runtime, name, args):
+        if name == 'get_length':
+            runtime.writeMemory(args[0], pack('<i', len(self.items)))
+            return 0
+        if name == 'reset':
+            self.cursor = 0
+            return 0
+        if name in ('get_item','nextNode'):
+            index = self.cursor if name == 'nextNode' else args[0] & 0xffffffff
+            node = self.tree.nodes[self.items[index]] if index < len(self.items) else None
+            status = self.nodeOut(runtime, args[-1], node)
+            if name == 'nextNode' and status == 0:
+                self.cursor += 1
+            return status
+        if name in ('getNamedItem','getQualifiedItem'):
+            key = self.bstr(runtime, args[0])
+            uri = self.bstr(runtime, args[1]) if name == 'getQualifiedItem' else None
+            for index in self.items:
+                node = self.tree.nodes[index]
+                if (node.nodeName == key if uri is None else node.localName == key and (node.namespaceURI or '') == uri):
+                    return self.nodeOut(runtime, args[-1], node)
+            return self.nodeOut(runtime, args[-1], None)
+        return 0x80004001
+
+    def errorMethod(self, runtime, name, args):
+        code, reason, url, line, column = self.error
+        if name in ('get_errorCode','get_line','get_linepos'):
+            value = {'get_errorCode':code, 'get_line':line, 'get_linepos':column}[name]
+            runtime.writeMemory(args[0], pack('<I', value & 0xffffffff))
+            return 0
+        if name in ('get_reason','get_url'):
+            return self.stringOut(runtime, args[0], reason if name == 'get_reason' else url)
+        return 0x80004001
+
+    @staticmethod
+    def invoke(interface, name, runtime, obj, args):
+        from .comHelper import ComMemoryError
+        view = obj['data']
+        try:
+            if interface in ('IXMLDOMNodeList','IXMLDOMNamedNodeMap'):
+                return view.collectionMethod(runtime, name, args)
+            if interface == 'IXMLDOMParseError':
+                return view.errorMethod(runtime, name, args)
+            if interface in ('IXMLDOMDocument', 'IXMLDOMDocument2') and name != 'getElementsByTagName':
+                return view.documentMethod(runtime, name, args)
+            return view.nodeMethod(runtime, name, args)
+        except ComMemoryError:
+            return 0x80004003
+        except (HandleOperationError, UcError) as error:
+            return getattr(error, 'hresult', 0x80004003)
+        except MemoryError:
+            return 0x8007000E
+
+    @staticmethod
+    def trace(runtime, name, types, values, status):
+        from .comHelper import ComMemoryError
+        trace = ComRpcTrace(runtime.uc, runtime.em)
+        display = [hex(value) for value in values]
+        for index, (kind, address) in enumerate(zip(types[1:], values[1:]), 1):
+            try:
+                if kind == 'REFIID':
+                    display[index] = trace.interfaceId(address)
+                elif kind == 'VARIANT' and name == 'load':
+                    vt, pointer = MsxmlDom.variant(runtime, address)
+                    display[index] = {8: 'VT_BSTR', 9: 'VT_DISPATCH', 13: 'VT_UNKNOWN', 0x2011: 'VT_ARRAY | VT_UI1'}.get(vt, 'vt=' + hex(vt))
+                    if vt == 8:
+                        display[index] += ' ' + MsxmlDom.traceString(runtime, pointer)
+                elif kind == 'BSTR' and name != 'loadXML':
+                    display[index] = MsxmlDom.traceString(runtime, address)
+                elif status in (0, 1) and kind == 'VARIANT_BOOL *':
+                    display[index] = trace.output(address, 2, lambda n: 'VARIANT_TRUE' if n else 'VARIANT_FALSE')
+                elif status in (0, 1) and kind == 'VARIANT *':
+                    raw = runtime.readMemory(address, 8 + runtime.ptrSize)
+                    vt = int.from_bytes(raw[:2], 'little')
+                    if vt == 8:
+                        display[index] = hex(address) + ' -> VT_BSTR ' + MsxmlDom.traceString(runtime, int.from_bytes(raw[8:], 'little'))
+                    elif vt in (0, 1):
+                        display[index] = hex(address) + (' -> VT_NULL' if vt else ' -> VT_EMPTY')
+                elif status == 0 and kind == 'BSTR *' and name != 'get_xml':
+                    display[index] = trace.output(address, runtime.ptrSize, lambda p: MsxmlDom.traceString(runtime, p))
+                elif status in (0, 1) and (kind.endswith('**') or kind == 'LONG *'):
+                    display[index] = trace.output(address, 4, hex) if kind == 'LONG *' else trace.output(address, runtime.ptrSize)
+            except (ComMemoryError, UnicodeError):
+                pass
+        return display
+
+    @staticmethod
+    def traceString(runtime, pointer):
+        if not pointer:
+            return '0x0'
+        size = int.from_bytes(runtime.readMemory(pointer - 4, 4), 'little')
+        sample = runtime.readMemory(pointer, min(size, 256)) if size else b''
+        value = sample.decode('utf-16-le', 'replace') + ('…' if size > len(sample) else '')
+        return hex(pointer) + ' -> ' + repr(value)
+
+    def automation(self, operation, runtime, args):
+        if operation == 'count':
+            runtime.writeMemory(args[0], bytes(4))
+            return 0
+        if operation == 'info':
+            runtime.writePointer(args[-1], 0)
+            return 0x8002000b
+        return 0x80004001
+
+
 class ComClassNames:
     def __init__(self, em):
         self.em = em
@@ -34987,7 +36837,8 @@ class ComClassNames:
             return None
         return self.parse(registryValueBytes(value, True).decode('utf-16-le', errors='replace').split('\0', 1)[0])
 
-    def convert(self, uc, source, output, programId):
+    def convert(self, uc, source, output, programId, parameters=None):
+        from uuid import UUID
         if not output or programId and not source:
             return 0x80070057
         checkVirtualBuffer(uc, self.em, output, 16, access=2)
@@ -34995,10 +36846,14 @@ class ComClassNames:
             value = bytes(16)
         else:
             text = PathHelpers(self.em).read(uc, source, True)
+            if parameters is not None:
+                parameters[0] = hex(source) + ' -> ' + text
             value = self.lookup(text) if programId else self.parse(text) if text.startswith('{') else self.lookup(text)
         if value is None:
             return 0x800401F3
         uc.mem_write(output, value)
+        if parameters is not None:
+            parameters[1] = hex(output) + ' -> {' + str(UUID(bytes_le=value)).upper() + '}'
         return 0
 
 class FormattedText(TextDrawing):
@@ -35918,13 +37773,13 @@ class ClipboardState:
                 self.listeners.discard(hwnd)
             else:
                 target = windowMessages.prepareWindowThread(window['thread'])
-                target.windowQueue.post(hwnd, 0x31D, 0, 0, em.currentTimeMs())
+                target.windowQueue.post(hwnd, 0x31D, 0, 0, em.currentTimeTicks() & 0xFFFFFFFF)
         viewer = self.viewer()
         if viewer:
             window = self.desktop.getWindowData(viewer)
             if window.get('thread') is not None:
                 target = windowMessages.prepareWindowThread(window['thread'])
-                target.windowQueue.post(viewer, 0x308, 0, 0, em.currentTimeMs())
+                target.windowQueue.post(viewer, 0x308, 0, 0, em.currentTimeTicks() & 0xFFFFFFFF)
         self.dirty = False
 
     def release(self, entry):
@@ -36240,6 +38095,45 @@ class ToolbarControl:
                     handle.forceHandleRelease()
         return 0
 
+    def addBitmap(self, uc, count, address):
+        from ... import processResources
+        loaded = created = 0
+        try:
+            raw = bytes(uc.mem_read(address, self.width * 2))
+            module = int.from_bytes(raw[:self.width], 'little')
+            bitmap = int.from_bytes(raw[self.width:], 'little')
+            standard = module == (1 << self.em.arch) - 1
+            if standard:
+                count = {0:15, 1:15, 4:13, 5:13, 12:5, 13:5, 14:5, 15:5}.get(bitmap, 0)
+                if not count:
+                    return -1
+            elif module:
+                loaded = bitmap = processResources.loadImageResource(uc, self.em, module, bitmap, 0, 0, 0, 0)
+                if not processResources.getImageHandle(loaded, 0).data.get('sourceAddress'):
+                    return -1
+            target = self.images or self.ownedImages
+            if not target:
+                created = target = ImageList.create(*self.bitmapSize, 0x20, 0, 1)
+            images = ImageList.require(target)
+            if standard:
+                first = len(images.images)
+                images.reserve(first + count)
+                images.images.extend([None] * count)
+            else:
+                first = images.add(uc, bitmap, imageCount=count or None)
+            self.images = target
+            if created:
+                self.ownedImages = created
+                created = 0
+            return first
+        except (HandleOperationError, UcError):
+            return -1
+        finally:
+            if loaded in HandlesDict:
+                getHandle(loaded).forceHandleRelease()
+            if created in HandlesDict:
+                getHandle(created).forceHandleRelease()
+
     def release(self):
         if self.ownedImages in HandlesDict:
             getHandle(self.ownedImages).forceHandleRelease()
@@ -36290,6 +38184,8 @@ class ToolbarControl:
                     return int(bool(item[8] & flag))
                 item[8] = (item[8] | flag) if lParam & 0xffff else (item[8] & ~flag)
             return 1
+        if op == 19:
+            return self.addBitmap(uc, wParam, lParam)
         if op in (20, 68, 21, 67):
             insert = op in (21, 67)
             items = self.readButtons(uc, 1 if insert else wParam, lParam)
@@ -36696,7 +38592,7 @@ class DesktopControls(DesktopTheme):
                         del thread.mouseTracking[key]
             if message:
                 pos = ((y-oy)&0xffff)<<16 | ((x-ox)&0xffff) if message==0x2a1 else ((y&0xffff)<<16|x&0xffff) if message==0x2a0 else 0
-                event = QueuedMessage(hwnd,message,0,pos,now&0xffffffff)
+                event = QueuedMessage(hwnd,message,0,pos,self.em.currentTimeTicks() & 0xFFFFFFFF)
                 event.point = (x,y)
                 thread.windowQueue.enqueue(event)
 
@@ -36760,7 +38656,7 @@ class DesktopControls(DesktopTheme):
             win = self.desktop.getWindowData(hwnd)
             thread = win.get('thread') if win else None
             if thread and hwnd!=exceptWindow and bar['callback']:
-                thread.windowQueue.enqueue(QueuedMessage(hwnd,bar['callback'],1,0,self.em.currentTimeMs()&0xffffffff))
+                thread.windowQueue.enqueue(QueuedMessage(hwnd,bar['callback'],1,0,self.em.currentTimeTicks() & 0xFFFFFFFF))
 
     def autocomplete(self, hwnd, flags):
         win = self.window(hwnd)
@@ -36773,10 +38669,18 @@ class DesktopControls(DesktopTheme):
         from .sharem_filesystem import fileEntry,fileDirectoryEntries,FileOperationError
         if value<32 and value!=8:
             return False
+        if win.get('style',0)&0x800:
+            return False
         text = win.get('typedPrefix',win['windowTitle'])
         text = text[:-1] if value==8 else text+chr(value&0xffff)
-        win['typedPrefix'] = text
+        if value!=8 and 'editTextLimit' in win:
+            units = len(text.encode('utf-16-le',errors='surrogatepass'))//2 if win.get('wide',True) else len(text.encode('cp1252',errors='replace'))
+            if units>win['editTextLimit']:
+                return False
         win['windowTitle'] = text
+        if 'autoCompleteFlags' not in win:
+            return True
+        win['typedPrefix'] = text
         flags = win['autoCompleteFlags']
         if text and (flags==0 or flags&0x31 or flags&0xf==0) and not flags&0x80000000:
             directory,leaf = ntpath.split(text)
@@ -36853,6 +38757,254 @@ class DesktopControls(DesktopTheme):
             console.systemMenu = observedMenu()
         return console.systemMenu
 
+
+class InstallerComponents:
+    @classmethod
+    def forProcess(cls, em):
+        if not hasattr(em.process, 'installerRecords'):
+            em.process.installerRecords = cls()
+        return em.process.installerRecords
+
+    def __init__(self):
+        self.state = (1, {})
+
+    def createRecord(self, count, thread):
+        handle, records = self.state
+        if count > 65535 or handle > 0xffffffff:
+            return 0
+        records = records.copy()
+        records[handle] = (count, thread, {})
+        self.state = handle + 1, records
+        return handle
+
+    def closeRecord(self, handle, thread):
+        if handle == 0:
+            return 0
+        serial, records = self.state
+        if handle not in records or records[handle][1] != thread:
+            return 6
+        records = records.copy()
+        del records[handle]
+        self.state = serial, records
+        return 0
+
+    def fieldString(self, uc, em, args, writing, wide, encoding):
+        handle, field = (value & 0xffffffff for value in args[:2])
+        serial, records = self.state
+        if handle not in records:
+            return 6
+        count, thread, fields = records[handle]
+        if writing:
+            if field > count:
+                return 87
+            text = PathHelpers(em).read(uc, args[2], wide, encoding) if args[2] else ''
+            fields = fields.copy()
+            if text:
+                fields[field] = text
+            else:
+                fields.pop(field, None)
+            records = records.copy()
+            records[handle] = count, thread, fields
+            self.state = serial, records
+            if args[2]:
+                args[2] = text
+            return 0
+        return self.writeString(uc, em, args, fields.get(field, ''), wide, encoding, field <= count)
+
+    @staticmethod
+    def writeString(uc, em, args, text, wide, encoding, validField=True):
+        output, length = args[2:]
+        if not length:
+            return 87
+        checkVirtualBuffer(uc, em, length, 4, access=3)
+        capacity = int.from_bytes(uc.mem_read(length, 4), 'little')
+        unit = 2 if wide else 1
+        payload = text.encode('utf-16-le' if wide else encoding, errors='surrogatepass' if wide else 'replace')
+        needed = len(payload) // unit
+        if output and capacity:
+            data = payload[:(capacity-1)*unit] + bytes(unit)
+            checkVirtualBuffer(uc, em, output, len(data), access=2)
+            uc.mem_write(output, data)
+            if needed < capacity:
+                args[2] = text
+        uc.mem_write(length, pack('<I', needed))
+        args[3] = hex(length) + ' -> ' + hex(needed)
+        return 234 if output and validField and capacity <= needed else 0
+
+    @staticmethod
+    def formatFields(count, fields):
+        template = fields.get(0)
+        if not template:
+            template = ''.join(f'{index}: [{index}] ' for index in range(1, count + 1))
+        parts = [[]]
+        produced = 0
+        for match in re.finditer(r'\[\\(.)\]|\[|\]|[^\[\]]+', template, re.DOTALL):
+            token = match[0]
+            if match[1] is not None:
+                token = match[1]
+            elif token == '[':
+                parts.append([])
+                continue
+            elif token == ']' and len(parts) > 1:
+                content = ''.join(parts.pop())
+                if re.fullmatch('[0-9]+', content):
+                    digits = content.lstrip('0') or '0'
+                    token = fields.get(int(digits), '') if len(digits) <= 5 else ''
+                else:
+                    token = '[' + content + ']'
+            produced += len(token)
+            if produced > 8 * 1024 * 1024:
+                raise MemoryError('MSI formatted record size limit exceeded')
+            parts[-1].append(token)
+        return '['.join(''.join(part) for part in parts)
+
+    def formatRecord(self, uc, em, args, wide, encoding):
+        install, record = (value & 0xffffffff for value in args[:2])
+        records = self.state[1]
+        if install or record not in records:
+            return 6
+        count, thread, fields = records[record]
+        text = self.formatFields(count, fields)
+        return self.writeString(uc, em, args, text, wide, encoding)
+
+    @staticmethod
+    def packedGuid(value):
+        if not re.fullmatch(r'\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}', value):
+            return None
+        head, second, third, fourth, fifth = value[1:-1].upper().split('-')
+        tail = fourth + fifth
+        return head[::-1] + second[::-1] + third[::-1] + ''.join(tail[i:i + 2][::-1] for i in range(0, len(tail), 2))
+
+    @staticmethod
+    def pathState(em, path):
+        from . import registry
+        from .sharem_filesystem import fileEntry
+        if not path:
+            return -7
+        match = re.fullmatch(r'[02]([0-3]):\\(.*)', path)
+        if match:
+            root = ('HKEY_CLASSES_ROOT', 'HKEY_CURRENT_USER', 'HKEY_LOCAL_MACHINE', 'HKEY_USERS')[int(match[1])]
+            subkey, name = ntpath.split(match[2])
+            key = registry.findRegistryKey(ntpath.join(root, subkey))
+            return 3 if key is not None and (not name or registry.findRegistryValue(key, name) is not None) else 2
+        try:
+            fileEntry(em, path)
+            return 3
+        except HandleOperationError as error:
+            if error.winError not in (2, 3):
+                raise
+            return 2
+
+    @classmethod
+    def query(cls, uc, em, names, output, length, wide, encoding):
+        from . import registry
+        from ... import processTokens
+        product, component = (cls.packedGuid(value) for value in names)
+        if not product or not component or output and not length:
+            return -2, None
+        user = processTokens.sidText(processTokens.effectiveToken(uc, em)['userSid'])
+        for sid in dict.fromkeys((user, 'S-1-5-18')):
+            userData = ntpath.join(r'HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\Installer\UserData', sid)
+            key = registry.findRegistryKey(ntpath.join(userData, 'Components', component))
+            value = registry.findRegistryValue(key, product) if key is not None else None
+            if value is None:
+                continue
+            path = registry.registryValueBytes(value, True).decode('utf-16-le', 'replace').rstrip('\0')
+            properties = registry.findRegistryKey(ntpath.join(userData, 'Products', product, 'InstallProperties'))
+            productRoot = r'HKEY_CLASSES_ROOT\Installer\Products' if sid == 'S-1-5-18' else r'HKEY_CURRENT_USER\Software\Microsoft\Installer\Products'
+            registered = registry.findRegistryKey(ntpath.join(productRoot, product)) is not None or properties is not None and registry.findRegistryValue(properties, 'WindowsInstaller') is not None
+            state = cls.pathState(em, path) if registered else 2
+            if length:
+                checkVirtualBuffer(uc, em, length, 4, access=3)
+                capacity = int.from_bytes(uc.mem_read(length, 4), 'little')
+                data = path.encode('utf-16-le' if wide else encoding, errors='replace')
+                unit = 2 if wide else 1
+                needed = len(data) // unit
+                if output and capacity > needed:
+                    checkVirtualBuffer(uc, em, output, len(data) + unit, access=2)
+                    uc.mem_write(output, data + bytes(unit))
+                elif output:
+                    state = -3
+                uc.mem_write(length, needed.to_bytes(4, 'little'))
+            return state, path
+        return -1, None
+
+
+class ProtectedStorage(OleServices):
+    baseProvider = '8a078c30-3755-11d0-a0bd-00aa0061426a'
+    specs = {'IPStore': ('5a6f1ec0-2db1-11d0-8c39-00c04fd9126b', (
+        ('GetInfo', ('PPST_PROVIDERINFO *',), ('ppProperties',), 'HRESULT'),
+        ('GetProvParam', ('DWORD', 'DWORD *', 'BYTE **', 'DWORD'), ('dwParam', 'pcbData', 'ppbData', 'dwFlags'), 'HRESULT'),
+        ('SetProvParam', ('DWORD', 'DWORD', 'BYTE *', 'DWORD'), ('dwParam', 'cbData', 'pbData', 'dwFlags'), 'HRESULT'),
+        ('CreateType', ('PST_KEY', 'const GUID *', 'PPST_TYPEINFO', 'DWORD'), ('Key', 'pType', 'pInfo', 'dwFlags'), 'HRESULT'),
+        ('GetTypeInfo', ('PST_KEY', 'const GUID *', 'PPST_TYPEINFO *', 'DWORD'), ('Key', 'pType', 'ppInfo', 'dwFlags'), 'HRESULT'),
+        ('DeleteType', ('PST_KEY', 'const GUID *', 'DWORD'), ('Key', 'pType', 'dwFlags'), 'HRESULT'),
+        ('CreateSubtype', ('PST_KEY', 'const GUID *', 'const GUID *', 'PPST_TYPEINFO', 'PPST_ACCESSRULESET', 'DWORD'), ('Key', 'pType', 'pSubtype', 'pInfo', 'pRules', 'dwFlags'), 'HRESULT'),
+        ('GetSubtypeInfo', ('PST_KEY', 'const GUID *', 'const GUID *', 'PPST_TYPEINFO *', 'DWORD'), ('Key', 'pType', 'pSubtype', 'ppInfo', 'dwFlags'), 'HRESULT'),
+        ('DeleteSubtype', ('PST_KEY', 'const GUID *', 'const GUID *', 'DWORD'), ('Key', 'pType', 'pSubtype', 'dwFlags'), 'HRESULT'),
+        ('ReadAccessRuleset', ('PST_KEY', 'const GUID *', 'const GUID *', 'PPST_ACCESSRULESET *', 'DWORD'), ('Key', 'pType', 'pSubtype', 'ppRules', 'dwFlags'), 'HRESULT'),
+        ('WriteAccessRuleset', ('PST_KEY', 'const GUID *', 'const GUID *', 'PPST_ACCESSRULESET', 'DWORD'), ('Key', 'pType', 'pSubtype', 'pRules', 'dwFlags'), 'HRESULT'),
+        ('EnumTypes', ('PST_KEY', 'DWORD', 'IEnumPStoreTypes **'), ('Key', 'dwFlags', 'ppenum'), 'HRESULT'),
+        ('EnumSubtypes', ('PST_KEY', 'const GUID *', 'DWORD', 'IEnumPStoreTypes **'), ('Key', 'pType', 'dwFlags', 'ppenum'), 'HRESULT'),
+        ('DeleteItem', ('PST_KEY', 'const GUID *', 'const GUID *', 'LPCWSTR', 'PPST_PROMPTINFO', 'DWORD'), ('Key', 'pItemType', 'pItemSubtype', 'szItemName', 'pPromptInfo', 'dwFlags'), 'HRESULT'),
+        ('ReadItem', ('PST_KEY', 'const GUID *', 'const GUID *', 'LPCWSTR', 'DWORD *', 'BYTE **', 'PPST_PROMPTINFO', 'DWORD'), ('Key', 'pItemType', 'pItemSubtype', 'szItemName', 'pcbData', 'ppbData', 'pPromptInfo', 'dwFlags'), 'HRESULT'),
+        ('WriteItem', ('PST_KEY', 'const GUID *', 'const GUID *', 'LPCWSTR', 'DWORD', 'BYTE *', 'PPST_PROMPTINFO', 'DWORD', 'DWORD'), ('Key', 'pItemType', 'pItemSubtype', 'szItemName', 'cbData', 'pbData', 'pPromptInfo', 'dwDefaultConfirmationStyle', 'dwFlags'), 'HRESULT'),
+        ('OpenItem', ('PST_KEY', 'const GUID *', 'const GUID *', 'LPCWSTR', 'PST_ACCESSMODE', 'PPST_PROMPTINFO', 'DWORD'), ('Key', 'pItemType', 'pItemSubtype', 'szItemName', 'ModeFlags', 'pPromptInfo', 'dwFlags'), 'HRESULT'),
+        ('CloseItem', ('PST_KEY', 'const GUID *', 'const GUID *', 'LPCWSTR', 'DWORD'), ('Key', 'pItemType', 'pItemSubtype', 'szItemName', 'dwFlags'), 'HRESULT'),
+        ('EnumItems', ('PST_KEY', 'const GUID *', 'const GUID *', 'DWORD', 'IEnumPStoreItems **'), ('Key', 'pItemType', 'pItemSubtype', 'dwFlags', 'ppenum'), 'HRESULT'),
+    ))}
+
+    def __init__(self, uc, em):
+        self.uc, self.em = uc, em
+
+    def create(self, runtime, output, provider, reserved, flags):
+        from uuid import UUID
+        if not output:
+            return 0x80004003
+        runtime.writePointer(output, 0)
+        if reserved:
+            return 0x80070057
+        if flags:
+            return 0x800c000e
+        self.provider = str(UUID(bytes_le=runtime.readMemory(provider, 16))) if provider else self.baseProvider
+        fs = fileSystemFor(self.em)
+        inventory = getattr(fs, 'protectedStorageProviders', {self.baseProvider: 'System Protected Storage'})
+        if self.provider not in inventory:
+            return 0x800c0002
+        self.name = inventory[self.provider]
+        runtime.writePointer(output, self.make(runtime, 'IPStore', self))
+        return 0
+
+    def close(self, runtime):
+        pass
+
+    def invoke(self, runtime, interface, operation, args):
+        from uuid import UUID
+        if operation != 'GetInfo':
+            return 0x80004001
+        if not args[0]:
+            return 0x80004003
+        runtime.writePointer(args[0], 0)
+        allocator = ComAllocator.forProcess(self.em)
+        name = (self.name + '\0').encode('utf-16-le')
+        size = 24 + runtime.ptrSize
+        text = allocator.allocate(self.uc, len(name))
+        if not text:
+            return 0x8007000e
+        info = 0
+        try:
+            info = allocator.allocate(self.uc, size)
+            if not info:
+                allocator.free(text)
+                return 0x8007000e
+            runtime.writeMemory(text, name)
+            runtime.writeMemory(info, pack('<I', size) + UUID(self.provider).bytes_le + bytes(4) + text.to_bytes(runtime.ptrSize, 'little'))
+            runtime.writePointer(args[0], info)
+        except Exception:
+            allocator.free(info)
+            allocator.free(text)
+            raise
+        return 0
 
 class ShellAssociations(OleServices):
     iid = 'c46ca590-3c3f-11d2-bee6-0000f805ca57'
@@ -38311,7 +40463,7 @@ class ActivationContexts:
         data['sections'][kind] = lease, len(block.data), offsets
         return data['sections'][kind]
 
-    def findString(self, uc, flags, extension, kind, key, out):
+    def findString(self, uc, flags, extension, kind, key, out, wide=True):
         if flags & ~1 or extension or not key or not out:
             raise HandleOperationError(0xC000000D, 'invalid keyed-data request', 87)
         width = self.em.arch // 8
@@ -38324,7 +40476,7 @@ class ActivationContexts:
             if kind in (1, 7):
                 raise HandleOperationError(0xC00000BB, 'unmodeled activation section', 50)
             raise HandleOperationError(0xC0150001, 'activation section not found', 14000)
-        name = PathHelpers(self.em).read(uc, key, True).casefold()
+        name = PathHelpers(self.em).read(uc, key, wide).casefold()
         checkVirtualBuffer(uc, self.em, out, min(size, total), access=2)
         active = self.selected(uc, 4, 0)
         default = self.selected(uc, 0, 0)
@@ -42933,7 +45085,7 @@ class XfsManager(DeviceApiMemory):
         except DeviceApiError:
             return
         ptr = self.result(svc,request,op,status,payload,extra)
-        thread.windowQueue.post(hwnd,message,0,ptr,self.em.currentTimeMs()&0xffffffff)
+        thread.windowQueue.post(hwnd,message,0,ptr,self.em.currentTimeTicks() & 0xFFFFFFFF)
 
     def execute(self, svc, op, data):
         unit = self.service(svc)
@@ -45207,9 +47359,10 @@ class ResolverMemory:
         blockSize = (max(size, 0x10000) + 0xFFFF) & ~0xFFFF
         if state["mappedBytes"] + blockSize > ResolverMemory.limit():
             raise ResolverFailure(8, "resolver pool exhausted")
-        limit = 0xFFFF0000 if em.arch == 32 else 0x00007FFFFFFF0000
+        memoryMap = ResolverMemory.activeMaps()
+        limit = min(memoryMap.userAddressLimit(em), 0x00007FFFFFFF0000)
         candidate = 0x20000000
-        occupied = [(entry["base"], entry["end"]) for entry in ResolverMemory.activeMaps().all()]
+        occupied = [(entry["base"], entry["end"]) for entry in memoryMap.all()]
         occupied.extend((start, end + 1) for start, end, perms in uc.mem_regions())
         for start, end in sorted(occupied):
             if end <= candidate:
@@ -45222,7 +47375,7 @@ class ResolverMemory:
         state["mapIndex"] += 1
         name = "__resolver_data_%x_%d" % (candidate, state["mapIndex"])
         uc.mem_map(candidate, blockSize, 7)
-        ResolverMemory.activeMaps().add(name, candidate, blockSize)
+        memoryMap.add(name, candidate, blockSize)
         state["pages"].append((name, candidate, blockSize))
         state["mappedBytes"] += blockSize
         state["free"].append((candidate, blockSize))

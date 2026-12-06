@@ -178,6 +178,7 @@ class ProcessExecution:
 
         self.process = process
         self.primary = False
+        self.libraryLoadFailures = []
         self.schedulerProcess = activeExecution.schedulerProcess if activeExecution is not None else sharemu.em.process
         self.thread = None
         self.hooks = []
@@ -228,12 +229,9 @@ class ProcessExecution:
         self.values['forwardResolutionPendingByTargetDll'] = defaultdict(set)
         self.values['TLSSlots'] = set(range(64))
         if 'commandLine' in startup:
-            text = startup['commandLine']
-            ansi = text.encode('cp1252', errors='replace') + b'\0'
-            wide = text.encode('utf-16-le') + b'\0\0'
-            address = process.loader.mapRange('process:commandLine', len(ansi) + len(wide))
-            process.uc.mem_write(address, ansi + wide)
-            self.values.update(_CMDLINE_TEXT=text, _CMDLINE_A_ADDR=address, _CMDLINE_W_ADDR=address + len(ansi))
+            from .DLLs.emu_helpers.handles import build_process_cmdline
+            text, narrow, wide = build_process_cmdline(process.uc)
+            self.values.update(_CMDLINE_TEXT=text, _CMDLINE_A_ADDR=narrow, _CMDLINE_W_ADDR=wide)
             if startup.get('standardHandles') is not None:
                 from .DLLs.emu_helpers.handles import HandlesDict
                 self.values['_StdHandles'] = {role: HandlesDict.get(value, value) for role, value in zip(('stdin', 'stdout', 'stderr'), startup['standardHandles'])}
@@ -257,7 +255,6 @@ class ProcessExecution:
             path = self.logDirectory / (stem + ('' if number == 1 else '_' + str(number)) + '.txt')
             try:
                 self.process.outFile = path.open('x', encoding='utf-8', buffering=1)
-                self.process.outFile.apiOutput = getattr(self.schedulerProcess.outFile, 'apiOutput', None)
                 self.logPath = str(path)
                 self.schedulerProcess.em.childTraceFiles += 1
                 break
@@ -654,13 +651,8 @@ def installProcessHooks(execution):
     process = execution.process
     if process.loader is not None:
         process.loader.initializeCppOutput()
-    controller = None
     try:
-        if getattr(execution.schedulerProcess.uc, 'beastHybridHooks', None) is not None:
-            controller = sharemu.HybridExecutionHooks()
-            controller.install(process.uc, process.em, hookProcessInstruction, execution)
-        else:
-            execution.hooks.append(process.uc.hook_add(UC_HOOK_CODE, hookProcessInstruction, execution))
+        execution.hooks.append(process.uc.hook_add(UC_HOOK_CODE, hookProcessInstruction, execution))
         execution.hooks.append(process.uc.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, sharemu.hook_mem_access, process.em))
         execution.hooks.append(process.uc.hook_add(UC_HOOK_MEM_INVALID, exceptions.hook_invalid_mem, process.em))
         execution.hooks.append(process.uc.hook_add(UC_HOOK_INTR, exceptions.hook_interrupt, process.em))
@@ -672,8 +664,6 @@ def installProcessHooks(execution):
             process.uc.hook_del(hook)
 
         execution.hooks.clear()
-        if controller is not None:
-            controller.close(process.uc)
         raise
 
 def runProcessSlice(uc, em, begin, until, thread):
@@ -758,6 +748,9 @@ def runProcessSlice(uc, em, begin, until, thread):
                     process.loader.failInitialization(thread.error)
                 return
             begin = uc.reg_read(UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP)
+        except Exception as error:
+            peDiagnostics.PeHostFailure.captureGuest(error, uc, em, thread, begin)
+            raise
 
 def runProcessThread(thread):
     from .exceptions import WindowsException
@@ -812,19 +805,24 @@ def runProcessThread(thread):
             if thread is getattr(process, 'initialThread', None) and process.loader is not None:
                 process.loader.failInitialization(error)
         except BaseException as error:
+            if isinstance(error, Exception):
+                peDiagnostics.PeHostFailure.captureGuest(error, process.uc, process.em, thread)
             thread.state = 'error'
             thread.error = str(error)
             execution.writeEvent(traceback.format_exc())
             raise
         finally:
             process.em.codeCoverage = previousCoverage
-            if thread.state in ('faulted', 'error') and getattr(thread, 'workerFactory', None) is not None:
-                thread.workerFactory.workerExited(thread)
-            if thread.state in ('faulted', 'error') and getattr(thread, 'wnfCallback', None):
-                thread.wnfCallback[0].finished(thread, 0xC0000001)
+            hostFault = getattr(process.uc, 'beastHostFaulted', False)
+            if thread.state in ('faulted', 'error') and not hostFault:
+                if getattr(thread, 'workerFactory', None) is not None:
+                    thread.workerFactory.workerExited(thread)
+                if getattr(thread, 'wnfCallback', None):
+                    thread.wnfCallback[0].finished(thread, 0xC0000001)
             thread.userTime100ns = int(getattr(thread, 'userTime100ns', 0)) + max(0, process.em.timer.clockState.executedInstructions - getattr(thread, 'sliceStartInstructions', process.em.timer.clockState.executedInstructions)) * 10000000 // process.em.clock_speed
             execution.running = False
-            thread.context = process.uc.context_save()
+            if not hostFault:
+                thread.context = process.uc.context_save()
             execution.writeEvent('STOP tid=' + str(thread.threadId) + ' state=' + thread.state + ' instructions=' + str(thread.instructions) + ' exit=' + str(thread.exitCode) + ' faultKind=' + str(thread.faultKind) + ' fault=' + str(thread.faultCode) + (' error=' + thread.error if thread.error else ''))
             process.outFile.flush()
     return thread
@@ -889,7 +887,7 @@ def runProcessEmulation(uc, em, begin, until=0):
                     runProcessThread(thread)
                 settleThreadWaits(primary)
                 if thread.state not in ('ready', 'suspended', 'waiting'):
-                    print('[ProcessExecution] pid=' + str(thread.process.processInfo.getProcessID()) + ' tid=' + str(thread.threadId) + ' state=' + thread.state + ' exit=' + str(thread.exitCode) + ' instructions=' + str(thread.instructions) + (' log=' + str(thread.process.execution.logPath) if thread.process.execution.logPath else ''))
+                    print(f'Instructions executed: {thread.instructions:,}')
             if thread.state not in ('ready', 'suspended', 'waiting') and thread in pending:
                 pending.remove(thread)
         waiting = settleThreadWaits(primary)
@@ -923,7 +921,8 @@ def runProcessEmulation(uc, em, begin, until=0):
                     primary.loader.failInitialization(error)
                 raise
             except Exception as error:
-                if primary.loader is not None:
+                peDiagnostics.PeHostFailure.captureGuest(error, uc, em, initial, begin)
+                if primary.loader is not None and not getattr(uc, 'beastHostFaulted', False):
                     primary.loader.failInitialization(error)
                 raise
             finally:
@@ -1163,10 +1162,11 @@ class PrimaryThreadRuntimeScope:
             namespace[key] = previous
         self.saved.clear()
         restoreThreadEmulationState(thread, self.emValues, capture)
-        if hasattr(self, 'descriptor'):
-            process.uc.mem_write(self.gdtAddress, self.descriptor)
-        if hasattr(self, 'context'):
-            process.uc.context_restore(self.context)
+        if not getattr(process.uc, 'beastHostFaulted', False):
+            if hasattr(self, 'descriptor'):
+                process.uc.mem_write(self.gdtAddress, self.descriptor)
+            if hasattr(self, 'context'):
+                process.uc.context_restore(self.context)
         if hasattr(self, 'simulation'):
             emuSimVals.currentThread, emuSimVals.lastErrorCode = self.simulation
 
@@ -1186,6 +1186,8 @@ def completeProcessThread(thread, exitCode):
         return
     if thread.waitRequest and thread.waitRequest.get('guestWait') is not None:
         thread.waitRequest['guestWait'].unlink()
+    if getattr(thread.process.uc, 'mfcGuestFrames', None):
+        thread.process.uc.mfcGuestFrames.pop(thread, None)
     abandonThreadMutexes(thread)
     from .windowMessages import releaseThreadWindows
     releaseThreadWindows(thread)
@@ -1245,7 +1247,7 @@ def terminateCurrentThread(uc, em, exitCode):
     em.processExecutionYielded = getattr(em, 'coverageReplayThread', None) is not thread
     uc.emu_stop()        
 
-def terminateCurrentProcess(uc, em, exitCode):
+def terminateCurrentProcess(uc, em, exitCode, api=None):
     thread = ensureInitialThread(uc, em)
     if getattr(em, 'coverageReplayThread', None) is not thread:
         if getattr(thread.process, 'wnfState', None):
@@ -1255,6 +1257,8 @@ def terminateCurrentProcess(uc, em, exitCode):
         for item in tuple(thread.process.threads.values()):
             completeProcessThread(item, exitCode)
         thread.process.exited = True
+        if api:
+            thread.process.exitOrigin = dict(kind='guestExit', api=api, threadId=thread.threadId, exitCode=exitCode & 0xffffffff)
         thread.process.exitCode = exitCode & 0xFFFFFFFF
     em.processExecutionYielded = getattr(em, 'coverageReplayThread', None) is not thread
     uc.emu_stop()    
@@ -1289,6 +1293,9 @@ def settleThreadWaits(primary):
             continue
         if request.get('guestWait') is not None:
             request['guestWait'].settle()
+            continue
+        if 'networkSelect' in request:
+            request['networkSelect'].settle(thread)
             continue
         if request.get('srwLock') is not None:
             if request['srwLock'].acquire(thread, request['shared']):
@@ -1374,7 +1381,11 @@ def finishThreadWait(thread, result):
     thread.state = 'suspended' if thread.suspendCount else 'ready'
     record = request.get('record')
     if record is not None:
-        if record[0] == 'WSAWaitForMultipleEvents':
+        if 'networkSelect' in request:
+            from .DLLs.emu_helpers.emuSubsystems import NoisyApis
+            record[2] = 'SOCKET_ERROR' if result == 0xffffffff else hex(result)
+            NoisyApis.settlePoll(thread.process.em, record)
+        elif record[0] == 'WSAWaitForMultipleEvents':
             from .DLLs.hookAPIs import getLookUpVal, ReverseLookUps
             record[2] = getLookUpVal(result, ReverseLookUps.winsockWaitResults, withHex=True)
         elif record[0] == 'WSAPoll':
@@ -1577,6 +1588,65 @@ def timingPollDeadlines(primary):
     return deadlines
 
 
+def describePrimaryStop(em, stop):
+    process = getattr(em, 'process', None)
+    if process is None:
+        return
+    reason = stop['stopReason']
+    if getattr(process, 'exitOrigin', None) and reason.startswith('Process exited '):
+        stop['exitOrigin'] = dict(process.exitOrigin)
+    entry = getattr(process, 'dllEntryStop', None)
+    if entry is not None and reason in ('Process exited normally', 'Process exited with code 0xc0000142'):
+        stop['dllEntryReturn'] = dict(entry, exitCode=process.exitCode)
+        result = 'TRUE' if entry['returnValue'] else 'FALSE'
+        stop['stopReason'] = f"Primary DLL entry point returned {result} (DLL_PROCESS_ATTACH)"
+        if not entry['returnValue']:
+            stop['stopReason'] += f', process exit code 0x{process.exitCode:08X}'
+        return
+    if reason != 'Execution stopped while waiting for a thread' or not getattr(em, 'threadSchedulerBlocked', False):
+        return
+    waits = []
+    limits = []
+    for owner in st.processes.values():
+        for thread in owner.threads.values():
+            if thread.owner is not process:
+                continue
+            if thread.state == 'limited':
+                limit = {'processId': owner.processInfo.getProcessID(), 'image': owner.processInfo.getName(),
+                         'threadId': thread.threadId, 'instructionCount': thread.instructions,
+                         'instructionLimit': thread.instructionLimit}
+                if thread.context is not None:
+                    reg = UC_X86_REG_RIP if owner.em.arch == 64 else UC_X86_REG_EIP
+                    limit['pc'] = hex(thread.context.reg_read(reg))
+                limits.append(limit)
+            request = thread.waitRequest
+            if request is None or thread.pendingWait:
+                continue
+            record = request.get('record')
+            if request.get('window') and getattr(thread, 'windowFrames', None):
+                frame = thread.windowFrames[-1]
+                if frame['waiting'] is not None:
+                    record = frame['record']
+            item = {'threadId': thread.threadId}
+            if isinstance(record, (tuple, list)) and len(record) >= 2 and isinstance(record[0], str):
+                item['api'] = record[0]
+                if record[1]:
+                    item['callSite'] = hex(record[1]) if isinstance(record[1], int) else record[1]
+            waits.append(item)
+    if waits:
+        stop['waitingThreads'] = waits
+        if any('api' in item for item in waits):
+            labels = [f"{item['api']} (TID {item['threadId']:#x})" if 'api' in item
+                      else f"TID {item['threadId']:#x}" for item in waits]
+            stop['stopReason'] = 'Execution stopped while waiting: ' + ', '.join(labels)
+    if limits:
+        stop['instructionLimitedThreads'] = limits
+        labels = [f"{item['image']} (PID {item['processId']:#x}, TID {item['threadId']:#x}, limit {item['instructionLimit']:,})"
+                  for item in limits]
+        limitReason = 'Thread instruction limit reached in ' + ', '.join(labels)
+        stop['stopReason'] = limitReason + '. ' + stop['stopReason'] if waits else limitReason
+
+
 def processStopMessage(em):
     process = em.process
     initial = getattr(process, 'initialThread', None)
@@ -1587,9 +1657,13 @@ def processStopMessage(em):
         access = ''
         if code == exceptions.STATUS_ACCESS_VIOLATION and information and len(information) >= 2:
             operation = {0: 'read', 1: 'write', 8: 'execute'}.get(information[0], 'access')
-            access = f', {operation} at {information[1]:#x}'
+            target = hex(information[1]) if getattr(information, 'addressKnown', True) else 'unknown address'
+            access = f', {operation} at {target}'
         rejection = getattr(process, 'exceptionDispatchFailure', None)
         return f'[Process] Unhandled {name} (0x{code:08X}) at 0x{address:0{em.arch // 4}X} (TID {tid:#x}{access})' + (f' [{rejection}]' if rejection else '')
+    managed = getattr(process, 'managedEntryStop', None)
+    if managed:
+        return f"[Process] Managed entry {managed['token']} requires CLR IL execution (native PE entry RVA 0)"
     unsupported = getattr(process, 'unsupportedRuntime', None)
     if unsupported:
         return f"[Process] Unsupported VB6 runtime startup: {unsupported['dll']}!{unsupported['function']} at {unsupported['callSite']}"

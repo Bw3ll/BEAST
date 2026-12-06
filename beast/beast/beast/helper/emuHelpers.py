@@ -82,10 +82,7 @@ def ensureCrtGlobalPointerSlot(uc, crtData, slotName, value, ptrSize):
     if key not in crtData or int(crtData.get(key, 0)) == 0:
         crtData[key] = int(peInfo.storeRuntimeBlob(uc, crtData, int(value).to_bytes(int(ptrSize), "little"), int(ptrSize)))
     else:
-        try:
-            crt.writeCrtPtrSlot(uc, int(crtData[key]), int(value), ptrSize)
-        except Exception as e:
-            print("[CRT ARGV/ENV] failed writing", key, hex(int(crtData[key])), e)
+        crt.writeCrtPtrSlot(uc, int(crtData[key]), int(value), ptrSize)
     return int(crtData[key])
 
 def checkVirtualBuffer(uc, em, address, size, access=2):
@@ -1663,15 +1660,16 @@ def tryDictLocate(dictName, dll):
     return {}
 
 class ApiTraceCall:
-    __slots__ = ('owner', 'address', 'name', 'dll', 'visible', 'result', 'completed', 'cycle', 'generation', 'diagnostics', 'syscallId')
+    __slots__ = ('owner', 'address', 'name', 'dll', 'visible', 'result', 'completed', 'cycle', 'generation', 'diagnostics', 'syscallId', 'entryOnly')
 
-    def __init__(self, owner, address, name, dll, syscallId=None):
+    def __init__(self, owner, address, name, dll, syscallId=None, entryOnly=False):
+        self.entryOnly = entryOnly
         self.owner = owner
         self.syscallId = syscallId
         self.address = address
         self.name = name
         self.dll = dll
-        self.visible = 0
+        self.visible = False
         self.result = None
         self.completed = False
         self.cycle = 0
@@ -1682,7 +1680,6 @@ class ApiTrace:
     def __init__(self, settings=None, colors=('', '', '', '', ''), pid=None):
         settings = settings or {}
         self.console = settings.get('console', True)
-        self.fileEnabled = settings.get('file', False)
         self.suppress = settings.get('suppress', True)
         self.maximum = settings.get('maximum', 5)
         self.matcher = ApiSequenceMatcher(self.maximum) if self.suppress else None
@@ -1694,9 +1691,6 @@ class ApiTrace:
         self.thread = None
         self.pending = []
         self.generation = 0
-        self.limit100Calls = settings.get('limit100Calls', True)
-        self.sleepLimit = settings.get('noisyLimit', 100)
-        self.sleepCalls = 0
         self._reset()
 
     @staticmethod
@@ -1717,38 +1711,27 @@ class ApiTrace:
         self.hidden = 0
         self.generation += 1
 
-    def _write(self, text, destinations):
-        if destinations & 1:
-            print(text)
-        if destinations & 2:
-            try:
-                self.output.write(text + '\n')
-            except Exception as error:
-                self.fileEnabled = False
-                print('outfile.write failed for API trace:', error)
+    def _write(self, text):
+        print(text)
 
-    def _destinations(self):
-        return int(self.console) | (2 if self.fileEnabled and self.output is not None else 0)
-
-    def _entry(self, call, destinations):
+    def _entry(self, call):
         whi, gre, yel, cya, res = self.colors
         label = 'Syscall: ' if call.syscallId is not None else 'WinAPI: '
         service = f'  EAX: {call.syscallId:#x}' if call.syscallId is not None else ''
-        if destinations & 1:
-            module = ' ' + yel + ' ' + call.dll if call.dll else ''
-            self._write(label + whi + ' ' + hex(call.address) + ' ' + gre + ' ' + call.name + module + service + ' ' + res, 1)
-        if destinations & 2:
-            module = '  ' + call.dll if call.dll else ''
-            self._write(label + ' ' + hex(call.address) + '  ' + call.name + module + service, 2)
-        call.visible |= destinations
+        module = ' ' + yel + ' ' + call.dll if call.dll else ''
+        name = call.name.removesuffix(' (shared export)')
+        self._write(label + whi + ' ' + hex(call.address) + ' ' + gre + ' ' + name + module + service + ' ' + res)
+        call.visible = True
 
-    def _return(self, call, destinations):
-        value = hex(call.result) if call.result is not None else '<control transferred>'
-        whi, gre, yel, cya, res = self.colors
-        if destinations & 1:
-            self._write(cya + '\treturn val: ' + yel + ' ' + value + ' ' + res, 1)
-        if destinations & 2:
-            self._write('\treturn val:  ' + value, 2)
+    def _return(self, call):
+        if call.syscallId is None:
+            if call.result is not None:
+                cya, res = self.colors[3:]
+                self._write('\tret: ' + cya + hex(call.result) + res)
+        elif not call.entryOnly:
+            value = hex(call.result) if call.result is not None else '<control transferred>'
+            _, _, yel, cya, res = self.colors
+            self._write(cya + '\treturn val: ' + yel + ' ' + value + ' ' + res)
 
     def _summary(self, ended=False):
         names = ' -> '.join(key[1] for key in self.pattern)
@@ -1759,35 +1742,27 @@ class ApiTrace:
             message = names + ' repeated ' + str(self.cycles) + ' times (' + str(self.cycles * len(self.pattern)) + ' API calls)'
         if self.partial:
             message += '; ' + str(len(self.partial)) + ' calls in the final partial repetition'
-        self._write('[' + ('Repeat ended' if ended else 'Repeat') + scope + '] ' + message, self._destinations())
+        if not any(call.entryOnly for call in self.last) and not any(call.entryOnly for call in self.partial):
+            self._write('[' + ('Repeat ended' if ended else 'Repeat') + scope + '] ' + message)
 
     def _replay(self, records, label):
-        destinations = self._destinations()
-        missing = [call for call in records if destinations & ~call.visible]
+        missing = [call for call in records if not call.visible]
         if not missing:
             return
-        flags = 0
+        if not any(call.entryOnly for call in missing):
+            self._write(label)
         for call in missing:
-            flags |= destinations & ~call.visible
-        self._write(label, flags)
-        for call in missing:
-            flags = destinations & ~call.visible
-            self._entry(call, flags)
-            for text in call.diagnostics:
-                self.writeDiagnostic(text, flags)
+            self._entry(call)
+            if not call.entryOnly:
+                for text in call.diagnostics:
+                    self._write(text)
             if call.completed:
-                self._return(call, flags)
-                
+                self._return(call)
+
     def diagnostic(self, call, text):
         call.diagnostics.append(text)
-        self.writeDiagnostic(text, call.visible & self._destinations())
-
-    def writeDiagnostic(self, text, destinations):
-        if destinations & 1:
-            self._write(text, 1)
-        if destinations & 2:
-            from .finalResults import BeastResults
-            self._write(BeastResults.cleanText(text), 2)
+        if call.visible and not call.entryOnly:
+            self._write(text)
 
     def _closeRepeat(self):
         if self.hidden:
@@ -1802,21 +1777,13 @@ class ApiTrace:
         self._closeRepeat()
         self._reset()
 
-    def begin(self, address, name, dll, output=None, thread=None, noisy=False, fileOnly=False, syscallId=None):
-        if not self.console and not self.fileEnabled:
+    def begin(self, address, name, dll, output=None, thread=None, noisy=False, fileOnly=False, syscallId=None, entryOnly=False):
+        if not self.console or fileOnly:
             return None
-        if self.fileEnabled:
-            output = getattr(output, 'apiOutput', output)
         if self.output is not output or self.thread != thread:
             self.finish()
             self.output = output
             self.thread = thread
-        if not self._destinations():
-            return None
-        if self.limit100Calls and noisy and fileOnly and name == 'Sleep':
-            if not self.fileEnabled or self.sleepCalls >= self.sleepLimit:
-                return None
-            self.sleepCalls += 1
         nested = bool(self.pending)
         if nested:
             self.finish()
@@ -1835,7 +1802,7 @@ class ApiTrace:
             changed = previousStart != matcher.start or previousPattern is not matcher.pattern
             if changed and self.pattern:
                 self._closeRepeat()
-        call = ApiTraceCall(self, address, name, dll, syscallId)
+        call = ApiTraceCall(self, address, name, dll, syscallId, entryOnly)
         if matching:
             self.history.append(call)
             self.pattern = matcher.pattern
@@ -1856,7 +1823,7 @@ class ApiTrace:
                     call.cycle = self.cycles
         self.pending.append(call)
         if show:
-            self._entry(call, self._destinations() & (2 if fileOnly else 3))
+            self._entry(call)
         return call
 
     def end(self, call, result):
@@ -1865,16 +1832,19 @@ class ApiTrace:
         call.result = result
         call.completed = True
         if call.visible:
-            self._return(call, call.visible & self._destinations())
+            self._return(call)
+        self.detach(call)
+        if call.generation == self.generation and call.cycle and self.hidden and call.cycle % self.interval == 0:
+            self._summary()
+
+    def detach(self, call):
         if self.pending and self.pending[-1] is call:
             self.pending.pop()
         elif call in self.pending:
             self.pending.remove(call)
-        if call.generation == self.generation and call.cycle and self.hidden and call.cycle % self.interval == 0:
-            self._summary()
 
 
-def beginApiTrace(em, address, name, dll, output=None, colors=('', '', '', '', ''), thread=None, noisy=False, fileOnly=False, syscallId=None):
+def beginApiTrace(em, address, name, dll, output=None, colors=('', '', '', '', ''), thread=None, noisy=False, fileOnly=False, syscallId=None, entryOnly=False):
     if getattr(output, 'discardChildLog', False) or getattr(getattr(getattr(em, 'process', None), 'outFile', None), 'discardChildLog', False):
         return None
     trace = getattr(em, 'apiTrace', None)
@@ -1885,6 +1855,8 @@ def beginApiTrace(em, address, name, dll, output=None, colors=('', '', '', '', '
             settings = dict(settings or {}, console=False)
         trace = ApiTrace(settings, colors, getattr(em, 'pid', None))
         em.apiTrace = trace
+    if entryOnly:
+        return trace.begin(address, name, dll, output, thread, noisy, fileOnly, entryOnly=entryOnly)
     return trace.begin(address, name, dll, output, thread, noisy, fileOnly, syscallId=syscallId)
 
 
@@ -1940,20 +1912,16 @@ def apiTraceBoundary(function):
 
 class ApiConsoleTrace(ApiTrace):
     def __init__(self, settings, renderCall, pid=None):
-        settings = dict(settings or {})
-        settings['file'] = False
         super().__init__(settings, pid=pid)
         self.renderCall = renderCall
         self.parts = []
 
-    def _write(self, text, destinations):
-        if destinations & 1:
-            self.parts.append(text + '\n')
+    def _write(self, text):
+        self.parts.append(text + '\n')
 
-    def _entry(self, call, destinations):
-        if destinations & 1:
-            self.parts.append(self.renderCall(call.address))
-        call.visible |= destinations
+    def _entry(self, call):
+        self.parts.append(self.renderCall(call.address))
+        call.visible = True
 
-    def _return(self, call, destinations):
+    def _return(self, call):
         pass

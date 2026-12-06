@@ -34,7 +34,7 @@ EMU_SETTINGS = (
     "safeseh_enforce", "sehop_enforce", "runSigsBefore", "runSigsAfter",
     "clock_speed", "dxgiProfile", "apiTraceSettings",
 )
-UI_SETTINGS = ("emulation_verbose", "emulation_multiline", "bPrintEmulation", "emuSyscallCode",
+UI_SETTINGS = ("emulation_multiline", "bPrintEmulation", "emuSyscallCode",
                "shellEntry", "shellBit", "bit32", "print_style", "sharem_out_dir", "output_dir",
                "emuSyscallSelection")
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")

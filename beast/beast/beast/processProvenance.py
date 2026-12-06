@@ -275,6 +275,12 @@ def captureBeforeRelease(uc, address, size, source):
 
 
 def releaseRange(uc, address, size, source, eventType, captureEventIds):
+	process = getattr(uc, 'beastProcess', None)
+	if process is not None and eventType in ('memoryRelease', 'viewUnmap'):
+		entry = process.maps.getByBase(address)
+		if entry is not None:
+			kind = entry.get('kind') or ('image' if eventType == 'viewUnmap' else 'private')
+			process.maps.recentReleases.append((address, size, entry['name'], kind, source))
 	if not provenanceEnabled(uc):
 		return
 	for entry, begin, end in trackedEntries(uc, address, size):

@@ -44,7 +44,7 @@ class PrintingOutput:
         if em is None:
             em = Variables().emu
         settings = getattr(em, 'apiTraceSettings', None) or {}
-        if not api_names or not settings.get('console', True):
+        if not api_names or settings.get('suppressCallsOutput', False):
             return ''
         columns = (api_names, api_params_values, api_params_types, api_params_names, api_address, ret_values, ret_type, api_bruteforce, syscallID)
         from ..DLLs.emu_helpers.emuSubsystems import NoisyApis
@@ -60,7 +60,7 @@ class PrintingOutput:
             text = self.apisOut(emulation_verbose, *values)
             return text[len(header):] if text.startswith(header) else text
 
-        trace = ApiConsoleTrace(settings, renderCall, getattr(em, 'pid', None))
+        trace = ApiConsoleTrace(dict(settings, console=True), renderCall, getattr(em, 'pid', None))
         for index in visible:
             name = api_names[index]
             call = trace.begin(index, name, '', noisy=name in NoisyApis.names)
@@ -70,38 +70,54 @@ class PrintingOutput:
         return header + ''.join(trace.parts) if trace.parts else ''
 
     def callsOut(self, verbose, calls, em, console=False):
-        if not calls:
+        settings = getattr(em, 'apiTraceSettings', None) or {}
+        if console and settings.get('suppressCallsOutput', False):
+            return ''
+        if not calls and not console:
             return ''
         from .emuHelpers import ApiConsoleTrace
         from ..DLLs.hookAPIs import NoisyApis
 
         def render(index):
             _, kind, call = calls[index]
-            return self.callRow(verbose, kind, call, em)
+            return self.callRow(verbose, kind, call, em, console=console)
 
-        settings = getattr(em, 'apiTraceSettings', None) or {}
         if console:
-            showApis = settings.get('console', True)
             visible = getattr(NoisyApis, 'consoleVisible', None)
             trace = ApiConsoleTrace(dict(settings, console=True), render, getattr(em, 'pid', None))
-            for index, (_, kind, call) in enumerate(calls):
+            for index, event in enumerate(calls):
+                _, kind, call = event
                 name = call[0]
-                if kind == 'WinAPI' and (not showApis or (visible and not visible(name, call[2], settings))):
+                if kind == 'WinAPI' and visible and not visible(name, call[2], settings):
                     continue
                 event = trace.begin(index, name, kind, noisy=kind == 'WinAPI' and name in NoisyApis.names)
                 if event is not None:
                     trace.end(event, None)
             trace.finish()
             parts = trace.parts
+            if not parts:
+                parts = ['All recorded calls were filtered from this summary.\n' if calls else 'No calls recorded for this process.\n']
         else:
             parts = [render(index) for index in range(len(calls))]
         if not parts:
             return ''
         return self.mag + '\n************* Calls *************\n\n' + self.res + ''.join(parts)
 
-    def callRow(self, verbose, kind, call, em):
+    @staticmethod
+    def callStatus(result, void):
+        if getattr(result, 'callState', None):
+            return str(result)
+        if void and result == 'PENDING':
+            return 'pending'
+        return None
+
+    def callRow(self, verbose, kind, call, em, console=False):
         name, address, result, resultType, values, types, names, bruteForced = call[:8]
+        if console:
+            name = name.removesuffix(' (shared export)')
         prefix = self.gre + address + self.res + ' '
+        if getattr(call, 'mfcGuestEntry', False) and not types and not console:
+            return self.yel + name + self.res + '\n'
         if kind == 'Syscall':
             prefix += self.blu + 'Syscall' + self.res + ' '
         prefix += self.yel + name + self.res
@@ -116,19 +132,30 @@ class PrintingOutput:
                 params[0] += '=' + value
         signature = ', '.join(params).replace(',', self.cya + ',' + self.res)
         entry = prefix + self.cya + '(' + self.res + signature + self.cya + ')' + self.res
-        returned = resultType + ' ' + str(result)
-        if getattr(call, 'winsockError', None) is not None:
+        if getattr(call, 'returnOnly', False):
+            if verbose:
+                return entry + '\n' + ''.join(f'\t{self.cya}{typ} {key}:{self.res} {value}\n' for typ, key, value in zip(types, names, values))
+            return entry + '\n'
+        void = resultType.strip().casefold() == 'void'
+        status = self.callStatus(result, void)
+        returned = None if void or status or (console and result is None) else resultType + ' ' + str(result)
+        if returned is not None and getattr(call, 'winsockError', None) is not None:
             returned += ' (Winsock error ' + str(call.winsockError) + ')'
         service = f'{self.red}EAX:{self.res} {call[8]:#x}' if kind == 'Syscall' else ''
         if not verbose:
             suffix = '  ' + service if service else ''
+            if void or status:
+                return entry + ('  Status: ' + status if status else '') + suffix + '\n'
             return entry + ' ' + self.cya + 'Ret: ' + self.res + self.red + returned + self.res + suffix + '\n'
         parts = [textwrap3.fill(entry, width=150, break_long_words=False) + '\n']
         if any(isinstance(value, (tuple, list, dict)) for value in values):
             parts.append(self.printTuples(values, types, names, returned))
         else:
             parts.extend(f'\t{self.cya}{typ} {key}:{self.res} {value}\n' for typ, key, value in zip(types, names, values))
-            parts.append(f'\t{self.red}Return:{self.res} {returned}\n')
+            if returned is not None:
+                parts.append(f'\t{self.red}Return:{self.res} {returned}\n')
+        if status:
+            parts.append('\tStatus: ' + status + '\n')
         if service:
             parts.append('\t' + service + '\n')
         if bruteForced:
@@ -236,7 +263,9 @@ class PrintingOutput:
             except:
                 pass
             joinedBundclr = joinedBund.replace(",", cya + "," + res)
-            retBundle = retType + " " + retVal
+            void = retType.strip().casefold() == 'void'
+            status = self.callStatus(retVal, void)
+            retBundle = None if void or status else retType + " " + retVal
 
             if verbose_mode:
                 temp = '{} {}{}\n'.format(gre + offset + res, yel + apName + res,
@@ -244,12 +273,17 @@ class PrintingOutput:
                 text_output+= (textwrap3.fill(temp, width=150, break_long_words=False))
                 text_output+="\n"
 
+            elif void or status:
+                suffix = '  Status: ' + status if status else ''
+                text_output += '{} {}{}{}\n'.format(gre + offset + res, yel + apName + res, cya + '(' + res + joinedBundclr + cya + ')' + res, suffix)
             else:
                 text_output += '{} {}{} {}{}\n'.format(gre + offset + res, yel + apName + res,
                                                     cya + "(" + res + joinedBundclr + cya + ")" + res,
                                                     cya + "Ret: " + res,
                                                     red + retBundle + res)  # Example: WinExec(LPCSTR lpCmdLine, UINT uCmdShow)
 
+            if status and verbose_mode:
+                text_output += "\tStatus: " + status + "\n"
             t += 1
             if verbose_mode:
                 if (tuple_flag == 1):
@@ -257,7 +291,8 @@ class PrintingOutput:
                 else:
                     for ptyp, pname, pval in zip(pType, pName, paramVal):
                         text_output += '\t{} {} {}\n'.format(cya + ptyp, pname + ":" + res, pval)
-                    text_output += "\t{} {}\n".format(red + "Return:" + res, retBundle)
+                    if retBundle is not None:
+                        text_output += "\t{} {}\n".format(red + "Return:" + res, retBundle)
                 if aBruteForce:
                     text_output += "\t{}\n\n".format(whi + "Brute-forced" + res, )
                 else:
@@ -299,17 +334,23 @@ class PrintingOutput:
                 TypeBundle.append(v + " " + typ)
             joinedBund = ', '.join(TypeBundle)
             joinedBundclr = joinedBund.replace(",", cya + "," + res)
-            retBundle = retType + " " + retVal
+            void = retType.strip().casefold() == 'void'
+            pending = void and retVal == 'PENDING'
+            retBundle = None if void else retType + " " + retVal
 
             if verbose_mode:
                 text_output += '{} {}{}\n'.format(gre + offset + res, yel + apName + res,
                                                     cya + "(" + res + joinedBundclr + cya + ")" + res)  # Example: WinExec(LPCSTR lpCmdLine, UINT uCmdShow)
+            elif void:
+                text_output += '{} {}{}\n'.format(gre + offset + res, yel + apName + res, cya + '(' + res + joinedBundclr + cya + ')' + res)
             else:
                 text_output += '{} {}{} {}{}\n'.format(gre + offset + res, yel + apName + res,
                                                     cya + "(" + res + joinedBundclr + cya + ")" + res,
                                                     cya + "Ret: " + res,
                                                     red + retBundle + res)  # Example: WinExec(LPCSTR lpCmdLine, UINT uCmdShow)
 
+            if pending:
+                text_output += "\tStatus: pending\n"
             t += 1
             if verbose_mode:
                 if (tuple_flag == 1):
@@ -317,7 +358,8 @@ class PrintingOutput:
                 else:
                     for ptyp, pname, pval in zip(pType, pName, paramVal):
                         text_output += '\t{} {} {}\n'.format(cya + ptyp, pname + ":" + res, pval)
-                    text_output += "\t{} {}\n".format(red + "Return:" + res, retBundle)
+                    if retBundle is not None:
+                        text_output += "\t{} {}\n".format(red + "Return:" + res, retBundle)
                 text_output += "\t{} {} - ({}, SP {})\n".format(red + "EAX: " + res, hex(sid) + res, em.winVersion + res, em.winSP + res)
                 if sBruteForce:
                     text_output += "\t{}\n\n".format(whi + "Brute-forced" + res, )
@@ -346,7 +388,7 @@ class PrintingOutput:
             return '\n' + '\n'.join(ordered) + '\n'
         return ', '.join(ordered)
 
-    def artifactsOut(self, logged_dlls, includeDlls=True, artifacts=None, omitEmpty=False, includeProcessActivity=True):
+    def artifactsOut(self, logged_dlls, includeDlls=True, artifacts=None, omitEmpty=False, includeProcessActivity=True, em=None):
         var = Variables()
         art = var.art if artifacts is None else artifacts
         emulation_multiline = var.emulation_multiline
@@ -367,7 +409,24 @@ class PrintingOutput:
         emu_filesCopy_list = self.artifactRows(art.files_copy, emulation_multiline, ' -> ')
         emu_filesMoved_list = self.artifactRows(art.files_move, emulation_multiline, ' -> ')
         emu_filesHashes_list = self.artifactRows(art.files_hashes, emulation_multiline)
-        emu_commandline_list = self.artifactRows(art.commandLine_artifacts, emulation_multiline)
+        commandLines = art.commandLine_artifacts
+        em = var.emu if em is None else em
+        owner = getattr(em, 'process', None) or em
+        journal = getattr(owner, 'shellCommandJournal', None)
+        multilineCommands = emulation_multiline
+        if omitEmpty:
+            if journal and commandLines:
+                savedCommands = {row.get('commandLine', row['arguments']) for row in journal['events'] if row['kind'] == 'command'}
+                commandLines = [] if journal['omittedCount'] else [line for line in commandLines if line not in savedCommands]
+        else:
+            texts = getattr(art, 'savedCommandTexts', None)
+            if texts is None and journal:
+                from .finalResults import BeastResults
+                texts = BeastResults.commandTexts(journal['events'])
+            if texts:
+                commandLines = [*commandLines, *texts]
+                multilineCommands = True
+        emu_commandline_list = self.artifactRows(commandLines, multilineCommands)
         emu_webArtifacts_list = self.artifactRows(art.webRecords(), emulation_multiline, web=True)
         emu_exe_dll_list = self.artifactRows(art.exe_dll_artifacts, emulation_multiline)
         emu_registry_list = self.artifactRows(art.registry_misc, emulation_multiline, ' : ')
@@ -428,7 +487,7 @@ class PrintingOutput:
                 if rows:
                     text_output += ('\n' if emulation_multiline else ', ').join(rows) + '\n'
         # commandline artifacts
-        if len(art.commandLine_artifacts) > 0:
+        if commandLines:
             text_output += "{}{:<8} {}\n".format(self.cya + "*** Command Line ***" + self.res,"", emu_commandline_list)
         #web
         if emu_webArtifacts_list:
@@ -614,7 +673,8 @@ class PrintingOutput:
             else:
                 #normal printing
                 text_output += '\t{} {} {}\n'.format(cya + ptyp, pname + ':' + res, pval)
-        text_output += '\t{} {}\n'.format(red + 'Return:' + res, retBundle)
+        if retBundle is not None:
+            text_output += '\t{} {}\n'.format(red + 'Return:' + res, retBundle)
         return text_output
 
     def structureFields(self, structureValues, depth):

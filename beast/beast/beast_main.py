@@ -105,7 +105,6 @@ list_of_pe64 = []
 list_of_unk_files = []
 current_arch = 0
 sharem_out_dir = "current_dir"
-emulation_verbose = True
 
 labels=set()
 offsets=set()
@@ -738,8 +737,8 @@ def CliParser(args: Namespace):
 
     if args.c:
         if os.path.isfile(args.c):
-            conFile = args.c
-            # conFile = os.path.basename(args.c)
+            conFile = os.path.abspath(args.c)
+            Configuration().cfgFile = conFile
             print("Config path is: ", conFile)
         else:
             print(args.c, "file doesn't exist")
@@ -20431,7 +20430,6 @@ def modConf():
     global maxDistance
     global output_dir
     global bPrintEmulation
-    global emulation_verbose
     global emulation_multiline
     global emuObj 
     global emuSimVals 
@@ -20457,7 +20455,7 @@ def modConf():
                     'fast_mode', 
                     'find_all', 
                     'dist_mode', 
-                    'cpu_count', 'nodes_file', 'output_file', 'dec_operation_type', 'decrypt_file', 'stub_file', 'use_same_file', 'stub_entry_point', 'stub_end', 'shellEntry', 'pebpoints', 'minimum_str_length', 'max_callpop_distance', 'output_dir', 'print_emulation_result', 'emulation_verbose_mode', 'emulation_multiline','max_num_of_instr','iterations_before_break','break_infinite_loops','timeless_debugging',"complete_code_coverage",'current_user','computer_name','temp_file_prefix','default_registry_value','computer_ip_address','timezone','system_time_since_epoch','system_uptime_minutes','clipboard_data','users','drive_letter','start_directory', 'ccctest','ccc_write_to_temp_file_slower']
+                    'cpu_count', 'nodes_file', 'output_file', 'dec_operation_type', 'decrypt_file', 'stub_file', 'use_same_file', 'stub_entry_point', 'stub_end', 'shellEntry', 'pebpoints', 'minimum_str_length', 'max_callpop_distance', 'output_dir', 'print_emulation_result', 'Supress_Calls_Output', 'emulation_multiline','max_num_of_instr','iterations_before_break','break_infinite_loops','timeless_debugging',"complete_code_coverage",'current_user','computer_name','temp_file_prefix','default_registry_value','computer_ip_address','timezone','system_time_since_epoch','system_uptime_minutes','clipboard_data','users','drive_letter','start_directory', 'ccctest','ccc_write_to_temp_file_slower']
 
 
     maxEmuInstr = emuObj.maxEmuInstr
@@ -20465,7 +20463,7 @@ def modConf():
     numOfIter = em.maxLoop
 
 
-    listofBools = [bPushRet, bCallPop, bFstenv, bSyscall, bHeaven, bPEB, bDisassembly, pebPresent, bit32, bytesForward, bytesBack, linesForward, linesBack,p2screen, bPushStackStrings, bAsciiStrings, bWideCharStrings, dFastMode, dFindAll, dDistr, dCPUcount, dNodesFile, dOutputFile, decryptOpTypes, decryptFile, stubFile, sameFile, stubEntry, stubEnd, shellEntry, pebPoints, minStrLen, maxDistance, output_dir, bPrintEmulation, emulation_verbose, emulation_multiline, maxEmuInstr, numOfIter, emuObj.breakLoop, emuObj.verbose,em.codeCoverage, conr.simulatedValues_current_user,conr.simulatedValues_computer_name,conr.simulatedValues_temp_file_prefix,conr.simulatedValues_default_registry_value,conr.simulatedValues_computer_ip_address,conr.simulatedValues_timezone,conr.simulatedValues_system_time_since_epoch,conr.simulatedValues_system_uptime_minutes,conr.simulatedValues_clipboard_data,conr.simulatedValues_users,conr.simulatedValues_drive_letter,conr.simulatedValues_start_directory, False]
+    listofBools = [bPushRet, bCallPop, bFstenv, bSyscall, bHeaven, bPEB, bDisassembly, pebPresent, bit32, bytesForward, bytesBack, linesForward, linesBack,p2screen, bPushStackStrings, bAsciiStrings, bWideCharStrings, dFastMode, dFindAll, dDistr, dCPUcount, dNodesFile, dOutputFile, decryptOpTypes, decryptFile, stubFile, sameFile, stubEntry, stubEnd, shellEntry, pebPoints, minStrLen, maxDistance, output_dir, bPrintEmulation, em.apiTraceSettings['suppressCallsOutput'], emulation_multiline, maxEmuInstr, numOfIter, emuObj.breakLoop, emuObj.verbose,em.codeCoverage, conr.simulatedValues_current_user,conr.simulatedValues_computer_name,conr.simulatedValues_temp_file_prefix,conr.simulatedValues_default_registry_value,conr.simulatedValues_computer_ip_address,conr.simulatedValues_timezone,conr.simulatedValues_system_time_since_epoch,conr.simulatedValues_system_uptime_minutes,conr.simulatedValues_clipboard_data,conr.simulatedValues_users,conr.simulatedValues_drive_letter,conr.simulatedValues_start_directory, False]
 
     listofSyscalls = []
     for osv in syscallSelection:
@@ -20477,6 +20475,8 @@ def modConf():
     for booli, boolStr in zip(listofBools, listofStrings):
         configOptions[boolStr] = booli
 
+    configOptions['api_console_output'] = em.apiTraceSettings['console']
+    configOptions['emulation_verbose_mode'] = Configuration().emulation_verbose_mode
     configOptions['windows_version'] = em.winVersion
     configOptions['windows_release_osbuild'] = em.winSP
     configOptions['windows_syscall_code'] = emuSyscallCode
@@ -20517,9 +20517,14 @@ def disassemblyConf(conr):
     mBool[o].bDoShowLabels = conr.getboolean('beast DISASSEMBLY','show_disassembly_labels')
 
 
+def toggleCallsOutput():
+    settings = em.apiTraceSettings
+    settings['suppressCallsOutput'] = not settings['suppressCallsOutput']
+    print('Calls listing hidden on screen.' if settings['suppressCallsOutput'] else 'Calls listing shown on screen.')
+
+
 def emulationConf(conr):
     global bPrintEmulation
-    global emulation_verbose
     global emulation_multiline
     global emuObj 
     global emuSyscallCode
@@ -20530,7 +20535,6 @@ def emulationConf(conr):
 
 
     bPrintEmulation = conr.getboolean('beast EMULATION', 'print_emulation_result')
-    emulation_verbose = conr.getboolean('beast EMULATION', 'emulation_verbose_mode')
     emulation_multiline = conr.getboolean('beast EMULATION', 'emulation_multiline')
     emuObj.maxEmuInstr = int(conr['beast EMULATION']['max_num_of_instr'])
     em.blockCacheLimit = conr.getint('beast EMULATION', 'block_cache_limit', fallback=200000)
@@ -20581,7 +20585,6 @@ def emulationConf(conr):
 
 def codeCoverageConf(conr):
     global bPrintEmulation
-    global emulation_verbose
     global emulation_multiline
     global emuObj 
     global emuSyscallCode
@@ -21084,7 +21087,6 @@ def emuCCCSubmenu():
     global shellBit
     global bit32
     em.maxCounter=emuObj.maxEmuInstr
-    global emulation_verbose
     global emulation_multiline
 
     while True:
@@ -21169,13 +21171,15 @@ def emuCCCSubmenu():
         elif choice == "h":
             emuCodeCoverageUI()
 
+EMULATION_LAUNCH_KEYS = {"hybrid": "y", "instruction": "z"}
+
+
 def emulationSubmenu():
     global emuObj  
     global shellEntry
     global shellBit
     global bit32
     em.maxCounter=emuObj.maxEmuInstr
-    global emulation_verbose
     global emulation_multiline
 
     while True:
@@ -21191,26 +21195,29 @@ def emulationSubmenu():
             else:
                 runMetricsTests(sys.modules[__name__])
             continue
-        if choice == "z":
-            special(checkDeobfuscation=True)
+        if choice in EMULATION_LAUNCH_KEYS.values():
+            em.hybridExecution = choice == EMULATION_LAUNCH_KEYS["hybrid"]
+            special(checkDeobfuscation=True, interactive=True)
             # startEmu(m[o].rawData2, em.verbose)
         elif choice == "x":
             return
-        if choice == "p":
-            under_dev_function()
-            if False:
-                if emulation_verbose: 
-                    emulation_verbose = False
-                    print(cya + " Emulation verbose mode disabled.\n" + res)
-                else:
-                    emulation_verbose = True
-                    print(cya + " Emulation verbose mode enabled.\n" + res)
-
-        elif choice == "h":
-            emulatorUI(emuObj,em, emulation_multiline, emulation_verbose)  
-            # def emulatorUI(emuObj, em1,emulation_multiline, emulation_verbose):
-        elif choice == "wOld":
-            emulationEntryPoint()
+        elif choice in ("h", "p", "l", "u"):
+            settings = em.apiTraceSettings
+            if choice == "p":
+                toggleCallsOutput()
+            elif choice == "l":
+                settings["console"] = not settings["console"]
+                Configuration().api_console_output = settings["console"]
+                trace = getattr(em, "apiTrace", None)
+                if trace is not None:
+                    trace.console = settings["console"]
+            elif choice == "u":
+                config = Configuration()
+                config.emulation_verbose_mode = not config.emulation_verbose_mode
+            emulatorUI(emuObj, em, emulation_multiline, settings["suppressCallsOutput"])  
+            # def emulatorUI(emuObj, em1,emulation_multiline, em.apiTraceSettings.get('suppressCallsOutput', False)):
+        # elif choice == "wOld":
+            # emulationEntryPoint()
         elif choice == "v":
             print ("\tVerbosity changed.\n")
             em.verbose = not em.verbose
@@ -21221,12 +21228,12 @@ def emulationSubmenu():
                 print ("\tStack timeless debugging disabled.\n")
             emuObj.timeless_debugging_stack = not emuObj.timeless_debugging_stack
             em.timeless_debugging_stack = not em.timeless_debugging_stack
-        elif choice == "w":
-            print ("\tPrint style of artifacts changed.\n")
-            emulation_multiline = not emulation_multiline
-        elif choice == "y":
-            em.hybridExecution = not getattr(em, 'hybridExecution', False)
-            print('* PE execution mode:', "hybrid mode" if em.hybridExecution else "instruction")
+        # elif choice == "w":
+            # print ("\tPrint style of artifacts changed.\n")
+            # emulation_multiline = not emulation_multiline
+        # elif choice == "y":
+        #     em.hybridExecution = not getattr(em, 'hybridExecution', False)
+        #     print('* PE execution mode:', "hybrid mode" if em.hybridExecution else "instruction")
         elif choice == "b":
             if em.breakOutOfLoops == False:
                 em.breakOutOfLoops = True
@@ -21265,23 +21272,24 @@ def emulationSubmenu():
                     print(red + "\tPlease enter only a number." + res)
                     break
         elif choice == "e":
+            print("\t(not implemented)")
 
-            while True:
-                try:
-                    sEinst = input("\tEnter shellcode entrypoint: " )
-                    if sEinst == "x":
-                        break
-                    try:
-                        sEinst = int(sEinst)
-                    except:
-                        sEinst = int(sEinst,16)
-                    shellEntry = sEinst
-                    em.entryOffset=sEinst
+            # while True:
+                # try:
+                    # sEinst = input("\tEnter shellcode entrypoint: " )
+                    # if sEinst == "x":
+                        # break
+                    # try:
+                        # sEinst = int(sEinst)
+                    # except:
+                        # sEinst = int(sEinst,16)
+                    # shellEntry = sEinst
+                    # em.entryOffset=sEinst
                     # sharemu.maxCounter = minst
-                    break
-                except:
-                    print(red + "\tPlease enter only a number." + res)
-                    break
+                    # break
+                # except:
+                    # print(red + "\tPlease enter only a number." + res)
+                    # break
                     
         elif choice == "n":
             while True:
@@ -21312,8 +21320,8 @@ def emulationSubmenu():
             #     except:
             #         print(red + "\tPlease enter only a number." + res)
             #         break
-        elif choice == "a":
-            under_dev_function()
+        # elif choice == "a":
+            # under_dev_function()
 
             # if em.arch == 64: 
             #     em.arch = 32 
@@ -21562,11 +21570,14 @@ def ui(): #UI menu loop
             print(yel + " Beast> " + res, end="")
             userIN = input()
             print(res)
+            if not rawHex and userIN[:1] in ("z", "p", "k", "m", "e", "a", "q"):
+                print("\nInvalid input.\n")
+                continue
             if userIN[0:1] == "x":
                 print("\nExiting program.\n")
                 break
             elif userIN[0:2] == "be":
-                special()
+                special(interactive=True)
 
             elif userIN[0:1] == "h":
                 showOptions(shellBit, rawHex,m[o].name, m[o].getMd5())
@@ -21594,11 +21605,11 @@ def ui(): #UI menu loop
                 if rawHex:
                     em.arch=shellBit
                     
-                    emulatorUI(emuObj,em, emulation_multiline, emulation_verbose)  
+                    emulatorUI(emuObj,em, emulation_multiline, em.apiTraceSettings.get('suppressCallsOutput', False))  
 
                     emulationSubmenu()
                 else:
-                    emulatorUI(emuObj, em,emulation_multiline, emulation_verbose)
+                    emulatorUI(emuObj, em,emulation_multiline, em.apiTraceSettings.get('suppressCallsOutput', False))
                     emulationSubmenu()
 
 
@@ -21708,10 +21719,12 @@ def uiBits():    #Change the bit mode
 
 def createFinalResults():
     sampleData = unzippedPeBytes if unzippedPeBytes is not None else peDict[n].pe.__data__
-    return BeastResults(fullPath or appName, sampleData, peDict[n].sections)
+    results = BeastResults(fullPath or appName, sampleData, peDict[n].sections)
+    results.firstCallOrder = CallJournal.nextOrder()
+    return results
 
 def collectFinalResults(results, apiList=None, syscallList=None):
-    results.collect(em, hookAPIs.loggedList if apiList is None else apiList, hookAPIs.logged_syscalls if syscallList is None else syscallList, Variables().art, sharemu.logged_defaults, hookAPIs.logged_URLs, hookAPIs.logged_DNS, st.processes, Handle.binaryArtifacts, processProvenance.provenanceEvents, classificationEvents, printOut, emulation_verbose, hookAPIs.deduplicateDnsLog)
+    results.collect(em, hookAPIs.loggedList if apiList is None else apiList, hookAPIs.logged_syscalls if syscallList is None else syscallList, Variables().art, sharemu.logged_defaults, hookAPIs.logged_URLs, hookAPIs.logged_DNS, st.processes, Handle.binaryArtifacts, processProvenance.provenanceEvents, classificationEvents, printOut, True, hookAPIs.deduplicateDnsLog)
     return results
 
 
@@ -21727,23 +21740,53 @@ def printHookDefaults(results):
     printReportSection(mag + BeastResults.hookDefaultText(defaults) + res)
 
 
-def saveEmulationResults(results, *, deferDefaults=False):
+def printInterruptedCalls(firstCallOrder=None):
+    if (getattr(em, 'apiTraceSettings', None) or {}).get('suppressCallsOutput', False):
+        return
+
+    def group(owner, apis, syscalls, label=None):
+        calls = CallJournal.ordered(owner, apis, syscalls, firstCallOrder)
+        if label and not calls:
+            return
+        if label:
+            printReportSection(label)
+        printReportSection(mag + '\n************* Calls *************\n' + res)
+        if not calls:
+            printReportSection('No calls recorded for this process.')
+        for _, kind, row in calls:
+            printReportSection(printOut.callRow(True, kind, row, owner, console=True).removesuffix('\n'))
+
+    group(em, hookAPIs.loggedList, hookAPIs.logged_syscalls)
+    for pid, process in st.processes.items():
+        execution = getattr(process, 'execution', None)
+        if execution is None or process.em is em or execution.primary:
+            continue
+        group(process.em, BeastResults.childValue(execution, 'loggedList', ()),
+              BeastResults.childValue(execution, 'logged_syscalls', ()),
+              f'{process.processInfo.getName()} (PID {pid})')
+
+
+def saveEmulationResults(results, *, deferDefaults=False, showScreen=True):
     findArtifacts()
     collectFinalResults(results)
-    if bPrintEmulation:
+    if showScreen and bPrintEmulation:
         emulation_txt_out(hookAPIs.loggedList, hookAPIs.logged_syscalls, returnText=False, results=results)
         printLoggedUrls()
         printDnsLog()
         for section, _ in results.screenDetails():
             if section.strip():
                 printReportSection(section)
+    elif showScreen:
+        calls = printOut.callsOut(True, results.textSources['calls'], em, console=True)
+        if calls:
+            printReportSection(calls)
     try:
         return results.save()
     finally:
         if not deferDefaults:
             printHookDefaults(results)
 
-def special(checkDeobfuscation=False):
+def special(checkDeobfuscation=False, *, interactive=False):
     from beast.beast.processExecution import PrimaryImageImportError
     global fullPath, PE_path
     em.peRunMetadata = None
@@ -21758,15 +21801,35 @@ def special(checkDeobfuscation=False):
     # print (len(sBy.bytesType))
     initDisassemblyByteArrays(peDict[n].data, 0)
     # print (len(sBy.bytesType))
+    interrupted = False
     try:
         try:
             startEmuPE(peDict[n].data, True, fullPath, PE_path, n, sBy, em, deferSummary=True)
         except PrimaryImageImportError:
             return
+        except KeyboardInterrupt:
+            interrupted = interactive
+            raise
         finally:
-            saveEmulationResults(results, deferDefaults=True)
+            if not interrupted:
+                saveEmulationResults(results, deferDefaults=True)
         if checkDeobfuscation:
             emuCheckDeobfSuccess()
+    except KeyboardInterrupt:
+        if not interactive:
+            raise
+        if interrupted and em.peRunMetadata is not None:
+            em.peRunMetadata['interrupted'] = True
+            if 'stopReason' not in em.peRunMetadata:
+                process = getattr(em, 'process', None)
+                if getattr(process, 'exited', False):
+                    from beast.beast.processExecution import processStopMessage
+                    sharemu.recordPeStop(process.uc, em, processStopMessage(em).removeprefix('[Process] '))
+                else:
+                    em.peRunMetadata['stopReason'] = 'Interrupted by user (Ctrl+C)'
+        printInterruptedCalls(results.firstCallOrder)
+        saveEmulationResults(results, deferDefaults=True, showScreen=False)
+        raise SystemExit(130) from None
     finally:
         if em.peRunMetadata is not None:
             print(BeastResults.executionSummary(em.peRunMetadata))
@@ -22599,7 +22662,6 @@ def uiPrint():     #Print instructions
     global p2screen
     global bPrintEmulation
     global sharem_out_dir
-    global emulation_verbose
     global emulation_multiline
     global rawHex
 
@@ -22613,7 +22675,7 @@ def uiPrint():     #Print instructions
     # clearConsole()
     print(yel + "\n ..........\n Print Menu\n ..........\n" + res)
 
-    printMenu(bpPushRet, bpCallPop, bpFstenv, bpSyscall, bpHeaven, bpPEB, bExportAll, bpStrings, bpEvilImports, bpModules, bpPushStrings, bDisassembly, bpAll, sh_out_dir,emulation_verbose, emulation_multiline, bPrintEmulation, p2screen)
+    printMenu(bpPushRet, bpCallPop, bpFstenv, bpSyscall, bpHeaven, bpPEB, bExportAll, bpStrings, bpEvilImports, bpModules, bpPushStrings, bDisassembly, bpAll, sh_out_dir,em.apiTraceSettings.get('suppressCallsOutput', False), emulation_multiline, bPrintEmulation, p2screen)
     if (not mBool[o].bPushRetFound) and (not mBool[o].bFstenvFound) and (not mBool[o].bSyscallFound) and (not mBool[o].bHeavenFound) and (not mBool[o].bPEBFound) and (not mBool[o].bCallPopFound) and (not mBool[o].bStringsFound) and (not mBool[o].bPushStringsFound) and (not mBool[o].bModulesFound) and (not mBool[o].bDisassemblyFound):
         print(red+" Warning: "+res+ "No selections have been discovered yet. Search first.\n")
 
@@ -22730,18 +22792,12 @@ def uiPrint():     #Print instructions
                 print("Data saved.")
         elif(re.match("^h$", listIN, re.IGNORECASE)):
             print("\n.......\n")
-            printMenu(bpPushRet, bpCallPop, bpFstenv, bpSyscall, bpHeaven, bpPEB, bExportAll, bpStrings, bpEvilImports, bpModules, bpPushStrings, bDisassembly, bpAll, sh_out_dir,emulation_verbose, emulation_multiline, bPrintEmulation,p2screen)
+            printMenu(bpPushRet, bpCallPop, bpFstenv, bpSyscall, bpHeaven, bpPEB, bExportAll, bpStrings, bpEvilImports, bpModules, bpPushStrings, bDisassembly, bpAll, sh_out_dir,em.apiTraceSettings.get('suppressCallsOutput', False), emulation_multiline, bPrintEmulation,p2screen)
         elif(re.match("^s$", listIN, re.IGNORECASE)):
             uiPrintSyscallSubMenu()
 
         elif(re.match("^e$", listIN, re.IGNORECASE)):
-            if emulation_verbose: 
-                emulation_verbose = False
-                print(cya + " Emulation verbose mode disabled.\n" + res)
-            else:
-                emulation_verbose = True
-                print(cya + " Emulation verbose mode enabled.\n" + res)
-
+            toggleCallsOutput()
         elif(re.match("^m$", listIN, re.IGNORECASE)):
             if emulation_multiline: 
                 emulation_multiline = False
@@ -23893,13 +23949,13 @@ def emulation_txt_out(apiList, logged_syscalls,printToSc=True, returnText=True, 
 
     txt_output += mag + "\n************* APIs *************\n\n" + res
     # no_colors_out += "\n************* APIs *************\n\n"
-    txt_output = printOut.callsOut(emulation_verbose, calls, em) if returnText else ''
+    txt_output = printOut.callsOut(True, calls, em) if returnText else ''
     if returnText:
         summary = hookAPIs.noisyApiSummary(em)
         if summary:
             txt_output += '\n' + summary + '\n'
 
-    # verbose_mode = emulation_verbose
+    # verbose_mode = True
     # t = 0
     # for eachApi in api_names:
     #     tuple_flag = 0
@@ -23987,7 +24043,7 @@ def emulation_txt_out(apiList, logged_syscalls,printToSc=True, returnText=True, 
     #         # no_colors_out += "\t{} {}\n\n".format( "Return:", retVal)
 
         # txt_output += mag + "\n************* Syscalls *************\n\n" + res
-        # verbose_mode = emulation_verbose
+        # verbose_mode = True
         # t = 0
         # for eachApi in syscall_names:
         #     apName = syscall_names[t]
@@ -24026,7 +24082,7 @@ def emulation_txt_out(apiList, logged_syscalls,printToSc=True, returnText=True, 
         #             txt_output += "\n"
 
 
-    consoleResults = printOut.callsOut(emulation_verbose, calls, em, console=True) if showScreen else ''
+    consoleResults = printOut.callsOut(True, calls, em, console=True) if showScreen else ''
     artifacts = printOut.artifactsOut(logged_dlls, omitEmpty=showScreen, includeProcessActivity=not showScreen)
     console = Variables().emu.conout.decode(errors="ignore")
     footer = BeastResults.hookDefaultText(sharemu.logged_defaults) if results is None or returnText else ''
@@ -24238,13 +24294,13 @@ def emulation_txt_outOld(apiList, logged_syscalls,printToSc=True):
 
     txt_output += mag + "\n************* APIs *************\n\n" + res
     # no_colors_out += "\n************* APIs *************\n\n"
-    txt_output =  printOut.apisOut(emulation_verbose,api_names, api_params_values, api_params_types, api_params_names, api_address, ret_values, ret_type, api_bruteforce, syscallID)
+    txt_output =  printOut.apisOut(True,api_names, api_params_values, api_params_types, api_params_names, api_address, ret_values, ret_type, api_bruteforce, syscallID)
     summary = hookAPIs.noisyApiSummary(em)
     if summary:
         txt_output += '\n' + summary + '\n'
     api_output_length = len(txt_output)
-    console_api_output = printOut.apisConsoleOut(emulation_verbose, api_names, api_params_values, api_params_types, api_params_names, api_address, ret_values, ret_type, api_bruteforce, syscallID, em=em) if bPrintEmulation and printToSc else ""
-    # verbose_mode = emulation_verbose
+    console_api_output = printOut.apisConsoleOut(True, api_names, api_params_values, api_params_types, api_params_names, api_address, ret_values, ret_type, api_bruteforce, syscallID, em=em) if bPrintEmulation and printToSc else ""
+    # verbose_mode = True
     # t = 0
     # for eachApi in api_names:
     #     tuple_flag = 0
@@ -24335,9 +24391,9 @@ def emulation_txt_outOld(apiList, logged_syscalls,printToSc=True):
         syscall_names, syscall_params_values, syscall_params_types, syscall_params_names, syscall_address, ret_values, ret_type, syscall_bruteforce, syscallID = build_emu_results(logged_syscalls)
 
 
-        txt_output += printOut.syscallsOut(emulation_verbose,syscall_names, syscall_params_values, syscall_params_types, syscall_params_names, syscall_address, ret_values, ret_type, syscall_bruteforce, syscallID,em)
+        txt_output += printOut.syscallsOut(True,syscall_names, syscall_params_values, syscall_params_types, syscall_params_names, syscall_address, ret_values, ret_type, syscall_bruteforce, syscallID,em)
         # txt_output += mag + "\n************* Syscalls *************\n\n" + res
-        # verbose_mode = emulation_verbose
+        # verbose_mode = True
         # t = 0
         # for eachApi in syscall_names:
         #     apName = syscall_names[t]
@@ -26276,7 +26332,6 @@ def SharemMainResetGlobals():
     global list_of_unk_files
     global current_arch
     global sharem_out_dir
-    global emulation_verbose
     global labels
     global offsets
     global off_Label
@@ -26483,7 +26538,6 @@ def SharemMainResetGlobals():
     list_of_unk_files = []
     current_arch = 0
     sharem_out_dir = "current_dir"
-    emulation_verbose = True
 
     labels=set()
     offsets=set()
@@ -26992,7 +27046,16 @@ def BeastMain(parserNamespace: Namespace):
         elif(bit32 == False):
             shellBit = 64
 
-        if not readConf():
+        legacyStartup = readConf()
+        if not rawHex and Configuration().run_offline_mode:
+            em.hybridExecution = True
+            promptForDialogs = em.promptForDialogResponses
+            try:
+                em.promptForDialogResponses = False
+                special()
+            finally:
+                em.promptForDialogResponses = promptForDialogs
+        elif not legacyStartup:
             ui()
         else:
             print(gre + "\n\n[Attention] Startup config has been used.\n")

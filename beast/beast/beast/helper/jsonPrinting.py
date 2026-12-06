@@ -381,8 +381,8 @@ class jsonPrint:
 ####  Emulation  ####
 #####################
 	def apis(self,apiList):
-		api_dict = {}
 		for i in apiList:
+			api_dict = {}
 			tuple_flag = 0
 			api_name = i[0]
 			api_address = i[1]
@@ -395,7 +395,15 @@ class jsonPrint:
 				
 			api_dict.update({'api_name':api_name})
 			api_dict["dll_name"] = dll_name
-			api_dict["return_value"]= ret_type+" " + str(ret_value)
+			if getattr(ret_value, 'callState', None):
+				api_dict['call_state'] = ret_value.callState
+				api_dict['return_value'] = None
+			elif ret_type.strip().casefold() == 'void':
+				api_dict['return_value'] = None
+				if ret_value == 'PENDING':
+					api_dict['call_state'] = 'pending'
+			else:
+				api_dict["return_value"]= ret_type+" " + str(ret_value)
 			api_dict["address"] = api_address
 			api_dict['parameters'] = []
 
@@ -422,8 +430,7 @@ class jsonPrint:
 					api_dict['parameters'].append({"type":api_params_names[p],
 												"value":api_type_value})
 					p+=1
-			# list_of_apis.append(api_dict)
-		self.emulation_dict['api_calls'].append(api_dict)
+			self.emulation_dict['api_calls'].append(api_dict)
 
 	def syscalls(self,logged_syscalls,em):
 		var = Variables()
@@ -448,7 +455,12 @@ class jsonPrint:
 				if( type(potentialTuple) == tuple):
 					tuple_flag = 1
 			syscalls_dict["syscall_name"] = str(syscall_name)
-			syscalls_dict["return_value"] = str(syscall_type + " "+syscall_value)
+			if syscall_type.strip().casefold() == 'void':
+				syscalls_dict['return_value'] = None
+				if syscall_value == 'PENDING':
+					syscalls_dict['call_state'] = 'pending'
+			else:
+				syscalls_dict["return_value"] = str(syscall_type + " "+syscall_value)
 			syscalls_dict["address"] = str(syscall_address)
 			syscalls_dict['parameters'] = []
 			

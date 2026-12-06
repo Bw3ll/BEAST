@@ -88,19 +88,17 @@ def getImageApiExports(obj, process):
 
 def getFileViewProtection(access):
     access &= 0xFFFFFFFF
-    if access & ~0x20 == 0xF001F:
-        access = 2 | (access & 0x20)
     if access & 0x60000000:
         raise SectionOperationError(0xC00000BB, 'large-page and CFG-target views are not implemented')
-    if access & ~0x27 or not access:
-        raise SectionOperationError(0xC000000D, 'invalid FILE_MAP access')
-    if access & 1:
+    if access & 0x80000000:
+        raise SectionOperationError(0xC000000D, 'reserved-address file views are not implemented')
+    if access in (1, 0x21):
         return 0x80 if access & 0x20 else 8
     if access & 2:
         return 0x40 if access & 0x20 else 4
     if access & 4:
         return 0x20 if access & 0x20 else 2
-    return 0x10
+    return 1
 
 
 def getSectionArtifactBytes(obj):

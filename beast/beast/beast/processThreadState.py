@@ -38,6 +38,9 @@ class PrimaryStartupFrame:
         main = modules.get('main')
         if getattr(main, 'pe', None) is None or main.pe.FILE_HEADER.Characteristics & 0x2000:
             return
+        uc.beastPrimaryEntryReturn = fallback
+        uc.beastPrimaryEntrySlot = slot
+        uc.beastPrimaryEntryThread = sim_values.emuSimVals.currentThread
         for profile in cls.profiles():
             if profile['bits'] != em.arch:
                 continue
@@ -74,7 +77,10 @@ class PrimaryStartupFrame:
         if getattr(em, 'restartCCInProgress', False) or getattr(em, 'coverageReplayThread', None) is not None:
             uc.emu_stop()
         else:
-            processExecution.terminateCurrentThread(uc, em, uc.reg_read(x86_const.UC_X86_REG_EAX))
+            code = uc.reg_read(x86_const.UC_X86_REG_EAX)
+            processExecution.terminateCurrentThread(uc, em, code)
+            if em.process.exited:
+                em.process.exitOrigin = dict(kind='entryPointReturn', threadId=uc.beastPrimaryEntryThread, exitCode=code & 0xffffffff)
         return True
 
 
@@ -123,7 +129,7 @@ def initializePrimaryThreadTls(process):
     previousVector = int.from_bytes(previousPointer, 'little')
     modules = {}
     for info in loader.modules:
-        if info.systemWin:
+        if info.systemWin and not getattr(info, 'mfcApplicationRuntime', False):
             continue
         tls = getattr(info, 'tls', {}) or {}
         if not tls.get('present'):
@@ -214,7 +220,7 @@ def initializeThreadState(thread):
         tlsModules = []
         seenModules = set()
         for info in loader.modules:
-            if info.systemWin:
+            if info.systemWin and not getattr(info, 'mfcApplicationRuntime', False):
                 continue
             tls = getattr(info, 'tls', {}) or {}
             if not tls.get('present'):
@@ -434,7 +440,11 @@ def validateThreadContext(uc, arch, context, requireControl=False):
     if requireControl and not context.ContextFlags & 1:
         raise HandleOperationError(0xC00000BB, 'context continuation requires CONTEXT_CONTROL')
     if context.ContextFlags & 1:
-        limit = 0x80000000 if arch == 32 else 0x800000000000
+        process = getattr(uc, 'beastProcess', None)
+        if process is not None and process.maps is not None and process.em.arch == arch:
+            limit = process.maps.userAddressLimit(process.em)
+        else:
+            limit = 0x80000000 if arch == 32 else 0x800000000000
         for name in ('Eip', 'Esp') if arch == 32 else ('Rip', 'Rsp'):
             if getattr(context, name) >= limit:
                 raise HandleOperationError(0xC000000D, 'thread control register is outside user space')
@@ -467,6 +477,8 @@ def restoreCurrentThreadContext(uc, em, address):
         uc.context_restore(previous)
         raise
     processApc.unwindThreadApcFrames(thread, uc.reg_read(threadRegister('Esp' if em.arch == 32 else 'Rsp')))
+    if getattr(uc, 'mfcGuestFrames', None):
+        uc.mfcGuestFrames.pop(thread, None)
     thread.context = saved
     em.api_control_transferred = True
     return context

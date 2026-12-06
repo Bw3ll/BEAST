@@ -17,27 +17,35 @@ from beast.beast.DLLs.emu_helpers.sharem_artifacts import Artifacts_regex, Artif
 from beast.beast.reportPaths import ReportPaths
 
 
+class LiveExportEvent(tuple):
+    __slots__ = ()
+    liveExport = True
+
+
 class CallJournal:
     nextOrder = staticmethod(itertools.count().__next__)
 
     @classmethod
-    def record(cls, em, order, kind, call):
+    def record(cls, em, order, kind, call, liveExport=False):
         journal = getattr(em, 'callJournal', None)
         if journal is None:
             journal = em.callJournal = []
         if order is None:
             order = cls.nextOrder()
         entry = (order, kind, call)
+        if liveExport or getattr(call, 'mfcGuestEntry', False) or getattr(call, 'verifiedExport', False) or getattr(call, 'consoleEntryOnly', False):
+            entry = LiveExportEvent(entry)
         if journal and journal[-1][0] > order:
             bisect.insort(journal, entry)
         else:
             journal.append(entry)
 
     @staticmethod
-    def ordered(em, apis, syscalls):
+    def ordered(em, apis, syscalls, firstOrder=None):
         retained = {id(call) for call in apis if not getattr(call, 'isDefaultResult', False)}
         retained.update(id(call) for call in syscalls)
-        return [entry for entry in getattr(em, 'callJournal', ()) if id(entry[2]) in retained]
+        return [entry for entry in getattr(em, 'callJournal', ())
+                if (firstOrder is None or entry[0] >= firstOrder) and id(entry[2]) in retained]
 
     @staticmethod
     def discard(em, call):
@@ -72,6 +80,7 @@ class DefaultResultCall(tuple):
     isDefaultResult = True
 
 class BeastResults:
+    firstCallOrder = None
     writeDefaultReports = os.environ.get('BEAST_WRITE_DEFAULT_REPORTS') != '0'
     ansiPattern = re.compile(r'(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]')
     controlPattern = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]')
@@ -204,12 +213,42 @@ class BeastResults:
         result = []
         for _, kind, call in calls:
             record = {'callType': kind, 'name': call[0], 'address': call[1], 'returnType': call[3], 'returnValue': cls.callValue(call[2]), 'parameters': cls.callParameters(call[4], call[5], call[6]), 'bruteForced': bool(call[7])}
+            if getattr(call[2], 'callState', None):
+                record['callState'] = call[2].callState
+                record['returnValue'] = None
+            elif str(call[3]).strip().casefold() == 'void':
+                record['returnValue'] = None
+                if call[2] == 'PENDING':
+                    record['callState'] = 'pending'
+            if getattr(call, 'mfcGuestEntry', False) or getattr(call, 'returnOnly', False):
+                record.update(dll=call[8], ordinal=call[9])
             if getattr(call, 'winsockError', None) is not None:
                 record['winsockError'] = call.winsockError
             if kind == 'Syscall':
                 record['syscallId'] = call[8] if len(call) > 8 else None
             result.append(cls.jsonValue(record) if normalize else record)
         return result
+
+    @staticmethod
+    def commandTexts(events):
+        texts = set()
+        for event in events:
+            if event['kind'] == 'batch file':
+                value = event.get('script', {}).get('text')
+            else:
+                value = event.get('commandLine') or event.get('arguments')
+            if isinstance(value, str) and value:
+                texts.add(value)
+        return texts
+
+    @classmethod
+    def addCommandTexts(cls, artifacts, records, events):
+        texts = cls.commandTexts(events)
+        if texts:
+            artifacts.savedCommandTexts = texts
+            entries = records.setdefault('commandLines', [])
+            existing = {item for item in entries if isinstance(item, str)}
+            entries.extend(sorted(texts - existing))
 
     def artifactRecords(self, artifacts):
         if artifacts is None:
@@ -301,6 +340,33 @@ class BeastResults:
         return result
 
 
+    @staticmethod
+    def childExecutionStatus(process):
+        status = {}
+        if getattr(process, 'exited', False) and getattr(process, 'exitCode', None) is not None:
+            status['exitCode'] = process.exitCode
+        fault = getattr(process, 'unhandledFault', None)
+        if fault is not None:
+            from ..peDiagnostics import GuestFault
+            status['unhandledException'] = GuestFault.report(process, process.em.arch, fault)
+        stops = []
+        for thread in getattr(process, 'threads', {}).values():
+            if thread.state not in ('limited', 'faulted', 'error', 'stopped'):
+                continue
+            item = {'threadId': thread.threadId, 'state': thread.state, 'instructionCount': thread.instructions}
+            if thread.state == 'limited':
+                item['instructionLimit'] = thread.instructionLimit
+            if thread.faultCode is not None:
+                item['faultCode'] = hex(thread.faultCode)
+            if thread.faultKind:
+                item['faultKind'] = thread.faultKind
+            if thread.error:
+                item['reason'] = thread.error
+            stops.append(item)
+        if stops:
+            status['threadStops'] = stops
+        return status
+
     def childRecords(self, processes, primaryEm, *, normalize=False):
         result = {}
         self.childTextSources = []
@@ -313,7 +379,7 @@ class BeastResults:
                 continue
             apiCalls = self.resultCalls(self.childValue(execution, 'loggedList', ()))
             syscalls = self.resultCalls(self.childValue(execution, 'logged_syscalls', ()))
-            calls = CallJournal.ordered(getattr(process, 'em', None), apiCalls, syscalls)
+            calls = CallJournal.ordered(getattr(process, 'em', None), apiCalls, syscalls, self.firstCallOrder)
             urls = self.childValue(execution, 'logged_URLs', ())
             dns = self.childValue(execution, 'logged_DNS', ())
             artifacts = self.collectArtifacts(self.childValue(execution, 'art', None), self.childValue(execution, 'paramValues', ()))
@@ -321,10 +387,16 @@ class BeastResults:
             artifactData = self.artifactRecords(artifacts)
             console = self.consoleText(getattr(process, 'em', None))
             defaults = dict(self.childValue(execution, 'logged_defaults', {}) or {})
-            if not (created or apiCalls or syscalls or artifactData or urls or dns or console or defaults or getattr(process.em, "syscallDiagnostics", None) or getattr(process.em, "apiCallCounts", None)):
+            failures = getattr(execution, 'libraryLoadFailures', ())
+            status = self.childExecutionStatus(process)
+            if not (created or apiCalls or syscalls or artifactData or urls or dns or console or defaults or failures or status or getattr(process.em, "syscallDiagnostics", None) or getattr(process.em, "apiCallCounts", None)):
                 continue
             label = str(process.processInfo.getName()) + ' (PID ' + str(processId) + ')'
             row = {'calls': [], 'artifacts': artifactData, 'network': self.networkRecords(urls, dns), 'consoleOutput': console, 'hookDefaults': defaults}
+            if failures:
+                row['metadata'] = {'libraryLoadFailures': self.jsonValue(failures)}
+            if status:
+                row.setdefault('metadata', {}).update(status)
             if getattr(process, 'creationRecord', None):
                 row['creation'] = dict(process.creationRecord)
             from ..DLLs.emu_helpers.emuSubsystems import NoisyApis
@@ -335,6 +407,9 @@ class BeastResults:
                 row['syscallDiagnostics'] = self.jsonValue(list(process.em.syscallDiagnostics.values()))
             if normalize:
                 row = self.jsonValue(row)
+            journal = getattr(process, 'shellCommandJournal', None)
+            if journal:
+                self.addCommandTexts(artifacts, row['artifacts'], journal['events'])
             row['calls'] = self.callRecords(calls, normalize=normalize)
             result[self.cleanText(label) if normalize else label] = row
             self.childTextSources.append({'label': label, 'dlls': self.childValue(execution, 'logged_dlls', ()), 'calls': calls, 'artifacts': artifacts, 'urls': urls, 'dns': dns, 'em': getattr(process, 'em', None) or primaryEm, 'console': console, 'hookDefaults': defaults})
@@ -405,8 +480,8 @@ class BeastResults:
         self.deduplicateDns = deduplicateDns
         apiCalls = self.resultCalls(apiCalls)
         syscalls = self.resultCalls(syscalls)
-        calls = CallJournal.ordered(em, apiCalls, syscalls)
-        artifacts = copy.deepcopy(artifacts)
+        calls = CallJournal.ordered(em, apiCalls, syscalls, self.firstCallOrder)
+        artifacts = copy.deepcopy(artifacts) if artifacts is not None else Artifacts_emulation()
         self.textSources = {'em': em, 'calls': calls, 'artifacts': artifacts, 'urls': urls, 'dns': dns}
         from ..DLLs.emu_helpers.emuSubsystems import NoisyApis
         self.data = {
@@ -422,11 +497,16 @@ class BeastResults:
             'binaryArtifacts': self.jsonValue(self.binaryRecords(captures)),
             'classifications': self.jsonValue(self.classificationRecords(events, classifier))
         }
+        from ..DLLs.emu_helpers.emuSubsystems import ShellCommandArtifacts
+        commands = ShellCommandArtifacts.collect(em, processes, self.data['childProcesses'])
+        if commands['events']:
+            self.data['artifacts']['shellCommands'] = commands
+            self.addCommandTexts(artifacts, self.data['artifacts'], commands['events'])
         if getattr(em, 'syscallProfileInfo', None):
             self.data['syscallProfile'] = self.jsonValue(em.syscallProfileInfo)
         metadata = getattr(em, 'peRunMetadata', None)
         if metadata is not None:
-            self.data['metadata'] = dict(metadata)
+            self.data['metadata'] = self.reportMetadata(metadata)
         if getattr(em, 'syscallDiagnostics', None):
             self.data['syscallDiagnostics'] = self.jsonValue(list(em.syscallDiagnostics.values()))
         monitor = getattr(getattr(getattr(em, 'timer', None), 'clockState', None), 'guestEventMonitor', None)
@@ -463,7 +543,7 @@ class BeastResults:
         if not apiConsole:
             yield from self.diagnosticSections(em)
         if artifacts is not None:
-            yield self.artifactText(artifacts, omitEmpty=apiConsole, loadedDlls=loadedDlls, includeProcessActivity=not apiConsole), True
+            yield self.artifactText(artifacts, omitEmpty=apiConsole, loadedDlls=loadedDlls, includeProcessActivity=not apiConsole, em=em), True
         console = self.consoleText(em) if console is None else console
         if console or not apiConsole:
             yield '*** CONSOLE OUTPUT ***\n' + console, False
@@ -511,24 +591,48 @@ class BeastResults:
         if not calls:
             yield 'None\n'
         for call in calls:
+            if 'ordinal' in call and not call['parameters']:
+                yield cls.displayValue(call['name']) + '\n'
+                continue
             line = cls.displayValue(call['name']) + ' @ ' + cls.displayValue(call['address'])
             if call.get('syscallId') is not None:
                 line += ' [' + cls.displayValue(call['syscallId']) + ']'
             yield line + '\n'
             yield from cls.parameterLines(call['parameters'])
+            if call.get('callState') == 'threadExited':
+                yield '  Status: thread exited before return\n'
+                continue
+            if str(call['returnType']).strip().casefold() == 'void':
+                if call.get('callState') == 'pending':
+                    yield '  Status: pending\n'
+                continue
             if isinstance(call['returnValue'], (dict, list)):
                 yield '  Return (' + cls.displayValue(call['returnType']) + '):\n'
                 yield from cls.valueLines(call['returnValue'], '    ')
             else:
                 yield '  Return (' + cls.displayValue(call['returnType']) + '): ' + cls.displayValue(call['returnValue']) + '\n'
 
-    def artifactText(self, artifacts, omitEmpty=False, loadedDlls=(), includeProcessActivity=True):
-        text = self.cleanText(self.printer.artifactsOut(loadedDlls, includeDlls=bool(loadedDlls), artifacts=artifacts, omitEmpty=omitEmpty, includeProcessActivity=includeProcessActivity))
+    def artifactText(self, artifacts, omitEmpty=False, loadedDlls=(), includeProcessActivity=True, em=None):
+        text = self.cleanText(self.printer.artifactsOut(loadedDlls, includeDlls=bool(loadedDlls), artifacts=artifacts, omitEmpty=omitEmpty, includeProcessActivity=includeProcessActivity, em=em))
         return re.sub(r'\n+(?=\*{2,} [^\n]+ \*{2,}[ \t]*(?:\n|$))', '\n\n', text)
 
 
     @staticmethod
-    def executionSummary(metadata):
+    def reportMetadata(metadata):
+        privateCounts = ('stopInstructionCount', 'stopThreadId', 'totalInstructionsAtStop',
+                         'batchedInstructionCount', 'primaryBatchedInstructionCount', 'replayBatchedInstructionCount')
+        public = dict(metadata)
+        snapshots = [public]
+        if 'coverageReplayStop' in public:
+            public['coverageReplayStop'] = dict(public['coverageReplayStop'])
+            snapshots.append(public['coverageReplayStop'])
+        for snapshot in snapshots:
+            for key in privateCounts:
+                snapshot.pop(key, None)
+        return public
+
+    @staticmethod
+    def executionSummary(metadata, *, includeExitOrigin=False):
         line = f"* Total PE time: {metadata['elapsedSeconds']:.3f} s"
         count = metadata['instructionCount']
         if count is not None:
@@ -538,18 +642,32 @@ class BeastResults:
             line += f" | Mode: {metadata['executionMode']} | Coverage: {coverage}"
         if 'setupError' in metadata:
             line += f" | PE setup error: {metadata['setupError']}"
-        if 'batchedInstructionCount' in metadata:
-            line += f" | Batched instructions: {metadata['batchedInstructionCount']:,}"
-        for label, stop in (('Primary stop', metadata), ('Coverage replay stop', metadata.get('coverageReplayStop', {}))):
+        for label, stop in (('Reason primary PE stopped', metadata), ('Coverage replay stop', metadata.get('coverageReplayStop', {})),
+                            ('Run failure', metadata.get('runFailure', {}))):
             if 'stopReason' in stop:
+                if stop is metadata and stop.get('hostError', {}).get('guest', {}).get('processRole') in ('child', 'target'):
+                    label = 'Reason run stopped'
                 line += f"\n* {label}: {stop['stopReason']}"
+                origin = stop.get('exitOrigin', {}) if includeExitOrigin else {}
+                if origin.get('kind') == 'entryPointReturn':
+                    line += ' | Returned from entry point'
+                elif origin.get('kind') == 'guestExit':
+                    line += ' | Guest called ' + origin['api']
                 for register in ('EIP', 'RIP'):
                     if 'final' + register in stop:
                         line += f" | Final {register}: {stop['final' + register]}"
-                if 'stopInstructionCount' in stop:
-                    line += f" | Count: {stop['stopInstructionCount']:,}"
-                if 'instructionLimit' in stop:
-                    line += f" | Limit: {stop['instructionLimit']:,}"
+            if 'hostError' in stop:
+                error = stop['hostError']
+                guest = error['guest']
+                line += f" | Phase: {error['phase']}"
+                if 'threadId' in guest:
+                    line += f" | Guest PID/TID: {guest['processId']:#x}/{guest['threadId']:#x}"
+                    if 'processRole' in guest and 'threadRole' in guest:
+                        line += f" ({guest['processRole']} process, {guest['threadRole']} thread)"
+                for key, name in (('sliceStartPc', 'Guest slice start'), ('engineCallStartPc', 'Guest engine-call start'),
+                                  ('lastTrackedPc', 'Last tracked guest PC')):
+                    if key in guest:
+                        line += f" | {name}: {guest[key]}"
         return line
 
     @staticmethod
@@ -596,6 +714,8 @@ class BeastResults:
         from ..DLLs.emu_helpers.emuSubsystems import NoisyApis
         yield from self.summaryTextParts(source['calls'], source['artifacts'], source['urls'], source['dns'], source['em'], apiConsole=apiConsole)
         yield from self.eventSections()
+        if not apiConsole and 'shellCommands' in self.data['artifacts']:
+            yield '*** Batch Files and Commands ***\n\n' + ''.join(self.valueLines(self.data['artifacts']['shellCommands'])), True
         if not apiConsole:
             summary = NoisyApis.text(source['em'])
             if summary:
@@ -611,8 +731,28 @@ class BeastResults:
             if index:
                 yield index, True
         if 'metadata' in self.data:
-            yield '*** Run Metadata ***\n\n' + self.executionSummary(self.data['metadata']), True
+            metadata = self.data['metadata']
+            yield '*** Run Metadata ***\n\n' + self.executionSummary(metadata, includeExitOrigin=not apiConsole), True
+            for stop in (metadata, metadata.get('coverageReplayStop', {}), metadata.get('runFailure', {})):
+                if 'hostError' in stop:
+                    error = stop['hostError']
+                    components = ', '.join(f'{key}={value}' for key, value in error['components'].items())
+                    lines = ['*** Host Error ***', components]
+                    for call in error['guest'].get('pendingApiCalls', ()):
+                        lines.append(f"Pending API: {call['dll']}!{call['name']}")
+                    lines.append(error['traceback'])
+                    yield '\n'.join(lines), True
+        if not apiConsole:
+            yield from self.libraryFailureText(self.data)
         yield self.hookDefaultText(self.data['hookDefaults']), True
+
+    @staticmethod
+    def libraryFailureText(processReport):
+        for issue in processReport.get('metadata', {}).get('libraryLoadFailures', ()):
+            detail = f"* DLL load failed ({issue['stage']}): {issue['requested']} | {issue['detail']} | NTSTATUS {issue['status']} | Win32 {issue['win32']} | count {issue['count']}"
+            if issue.get('image'):
+                detail += f" | Image: {issue['image']}"
+            yield detail, False
 
     def childAndCaptureSections(self, apiConsole):
         from ..DLLs.emu_helpers.emuSubsystems import NoisyApis
@@ -628,7 +768,26 @@ class BeastResults:
                 summary = NoisyApis.text(child['em'])
                 if summary:
                     yield summary, True
-                repeats = self.data['childProcesses'][child['label']].get('api_repeat_summary')
+                childReport = self.data['childProcesses'][child['label']]
+                yield from self.libraryFailureText(childReport)
+                if not apiConsole:
+                    metadata = childReport.get('metadata', {})
+                    if 'exitCode' in metadata:
+                        yield f"* Child process exit code: {metadata['exitCode']:#x}", False
+                    if 'unhandledException' in metadata:
+                        fault = metadata['unhandledException']
+                        label = f"* Unhandled child exception {fault['code']} at {fault['pc']} (TID {fault['threadId']:#x})"
+                        if 'access' in fault:
+                            label += f" | {fault['access']} at " + fault.get('address', 'unknown address')
+                        yield label, False
+                    for stop in metadata.get('threadStops', ()):
+                        label = f"* Child thread {stop['threadId']:#x} {stop['state']} after {stop['instructionCount']:,} instructions"
+                        if stop.get('faultCode'):
+                            label += f" ({stop.get('faultKind', 'fault')} {stop['faultCode']})"
+                        if stop.get('reason'):
+                            label += ' | ' + stop['reason']
+                        yield label, False
+                repeats = childReport.get('api_repeat_summary')
                 if not apiConsole and repeats:
                     yield NoisyApis.patternText(repeats), True
                 if child['hookDefaults'] or not apiConsole:
@@ -691,9 +850,14 @@ class BeastResults:
             stamp += datetime.timedelta(microseconds=1)
 
     def save(self):
+        if 'metadata' in self.data:
+            self.data['metadata'] = self.reportMetadata(self.data['metadata'])
         with self.timestampedReportPaths() as (textPath, jsonPath):
             self.atomicWrite(jsonPath, self.jsonParts())
             self.atomicWrite(textPath, self.textParts())
+            commands = self.data.get('artifacts', {}).get('shellCommands')
+            if commands:
+                self.atomicWrite(textPath.with_suffix('.commands.json'), json.JSONEncoder(indent=2, ensure_ascii=True).iterencode(commands))
         if self.writeDefaultReports:
             self.atomicWrite(self.reportRoot / 'default' / 'default.txt', textPath)
             self.atomicWrite(self.reportRoot / 'default' / 'default.json', jsonPath)

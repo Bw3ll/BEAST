@@ -191,7 +191,7 @@ def resumeManagedProcessThread(uc, em, value, previousCountOut=0, native=False):
 	return 0 if native else previous
 
 def processThreadExitCode(thread):
-	if thread is None or thread.state in ('suspended', 'ready', 'running', 'waiting'):
+	if thread is None or thread.state in ('suspended', 'ready', 'running', 'waiting', 'limited'):
 		return 259
 	if thread.state == 'completed' and thread.exitCode is not None:
 		return thread.exitCode & 0xFFFFFFFF
@@ -527,7 +527,7 @@ def evaluateThreadWait(request, em):
                 raise HandleOperationError(0xC00000BB, f'Cannot wait for PID {pid}: thread {fault.threadId} faulted ({reason}); no process exit status is available.', 50)
     for item in request['objects']:
         if isinstance(item, execution.ProcessThread):
-            if item.state not in ('running', 'ready', 'waiting', 'suspended', 'completed'):
+            if item.state not in ('running', 'ready', 'waiting', 'suspended', 'limited', 'completed'):
                 raise HandleOperationError(0xC00000BB, 'analysis stop is not thread completion')
             ready.append(item.state == 'completed')
         elif isinstance(item, st.ProcessState):

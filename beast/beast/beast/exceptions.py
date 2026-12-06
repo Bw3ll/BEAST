@@ -161,6 +161,7 @@ class ExceptionDispatch:
     pending_pexc_record:       int  = 0
     pending_pctx_record:       int  = 0
     pending_terminator:        bool = False
+    faultContext: object = None
 
 
     def continueCrtJump32(self, uc, em):
@@ -830,6 +831,9 @@ def lookupExceptCode(except_code: int) -> str:
 # ════════════════════════════════════════════════════════════════════════════
 
 def dispatchVEH(uc, em, except_code: int, except_flags: int = 0, except_address: int = 0, exception_information: list = None, resume_eip: int = None, parent_record: int = 0, cpp=None, debugDeclined=False, startFrame32=None):
+    if getattr(uc, 'mfcGuestFrames', None):
+        from .DLLs.emu_helpers.emuSubsystems import MfcModuleState
+        MfcModuleState.abandonCalls(uc, em)
     monitor = getattr(getattr(em, 'process', None), 'guestDebugger', None)
     if monitor is not None and not debugDeclined:
         return monitor.exception(uc, em, except_code, except_flags, except_address, exception_information, resume_eip, parent_record, cpp, True, startFrame32)
@@ -930,6 +934,8 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0, except_address:
 
         if not all([p_record, p_context, p_ptrs]):
             log("[VEH]   ERROR: allocation failed — aborting VEH dispatch")
+            stopUnhandledProcess(uc, em, except_code, except_address, exception_information,
+                                 f'VEH could not allocate {pointersOffset + ptr_size} bytes for exception dispatch', context=context)
             return False
 
         writeExceptionRecord(uc, p_record, em.arch,
@@ -956,6 +962,7 @@ def dispatchVEH(uc, em, except_code: int, except_flags: int = 0, except_address:
             p_context    = p_context,
             p_ptrs       = p_ptrs,
             saved_esp    = saved_sp,
+            faultContext = context,
         )
         if cpp is not None:
             currentDispatch.cpp = cpp
@@ -2073,18 +2080,19 @@ def continueUnhandledFilter64(uc, em):
         log(f"[SEH64] UEF: EXCEPTION_CONTINUE_SEARCH — stopping")
         print(f"[SEH64] UEF: EXCEPTION_CONTINUE_SEARCH — stopping")
         exceptionStack.pop()
-        stopUnhandledProcess(uc, em, info.except_code, info.except_addr, info.exc_info)
+        stopUnhandledProcess(uc, em, info.except_code, info.except_addr, info.exc_info, context=info.faultContext)
     else:               # EXCEPTION_EXECUTE_HANDLER
         log(f"[SEH64] UEF: EXCEPTION_EXECUTE_HANDLER — stopping")
         print(f"[SEH64] UEF: EXCEPTION_EXECUTE_HANDLER — stopping")
         exceptionStack.pop()
-        stopUnhandledProcess(uc, em, info.except_code, info.except_addr, info.exc_info)
+        stopUnhandledProcess(uc, em, info.except_code, info.except_addr, info.exc_info, context=info.faultContext)
 # ════════════════════════════════════════════════════════════════════════════
 # x86 SEH  –  fs:[0] chain walk  (renamed from dispatchSEH / continueSEH)
 # ════════════════════════════════════════════════════════════════════════════
 
 def nextDispatchFrame32(uc, em, info, frame):
-    active = getattr(em, 'dispatcher_marker_stack', ())
+    active = [marker for marker in getattr(em, 'dispatcher_marker_stack', ())
+              if any(marker[0] is event for event in exceptionStack)]
     if not active:
         return frame
     visited = set()
@@ -2133,7 +2141,7 @@ def dispatchSEH32(uc, em):
             log(f"[SEHOP] REJECT: {reason}")
             if getattr(em, "sehop_enforce", False) or getattr(em, "unhandled_terminate", False):
                 log("[SEHOP] terminating dispatch")
-                stopUnhandledProcess(uc, em, info.except_code, info.except_addr, info.exc_info, "SEHOP: " + reason)
+                stopUnhandledProcess(uc, em, info.except_code, info.except_addr, info.exc_info, "SEHOP: " + reason, context=info.faultContext)
                 return False
 
         head = nextDispatchFrame32(uc, em, info, head if info.start_frame32 is None else info.start_frame32)
@@ -2158,7 +2166,7 @@ def dispatchSEH32(uc, em):
         if not allowed:
             log(f"[SafeSEH] REJECT @ frame 0x{head:x}: {reason}")
             if getattr(em, "safeseh_enforce", False):
-                stopUnhandledProcess(uc, em, info.except_code, info.except_addr, info.exc_info, "SafeSEH: " + reason)
+                stopUnhandledProcess(uc, em, info.except_code, info.except_addr, info.exc_info, "SafeSEH: " + reason, context=info.faultContext)
                 return False
         else:
             log(f"[SafeSEH] OK @ frame 0x{head:x}: {reason}")
@@ -2234,12 +2242,12 @@ def continueSEH32(uc, em):
                 log("[SEH] UEF: EXCEPTION_CONTINUE_SEARCH — no handler, stopping")
                 print("[SEH] UEF: EXCEPTION_CONTINUE_SEARCH — no handler, stopping")
                 exceptionStack.pop()
-                stopUnhandledProcess(uc, em, info.except_code, info.except_addr, info.exc_info)
+                stopUnhandledProcess(uc, em, info.except_code, info.except_addr, info.exc_info, context=info.faultContext)
             else:
                 log(f"[SEH] UEF: EXCEPTION_EXECUTE_HANDLER — terminating")
                 print(f"[SEH] UEF: EXCEPTION_EXECUTE_HANDLER — terminating")
                 exceptionStack.pop()
-                stopUnhandledProcess(uc, em, info.except_code, info.except_addr, info.exc_info)
+                stopUnhandledProcess(uc, em, info.except_code, info.except_addr, info.exc_info, context=info.faultContext)
             return
 
         ret_val = uc.reg_read(UC_X86_REG_EAX)
@@ -2284,7 +2292,7 @@ def continueSEH32(uc, em):
                 if not allowed:
                     log(f"[SafeSEH] REJECT @ frame 0x{next_frame:x}: {reason}")
                     if getattr(em, "safeseh_enforce", False):
-                        stopUnhandledProcess(uc, em, info.except_code, info.except_addr, info.exc_info, "SafeSEH: " + reason)
+                        stopUnhandledProcess(uc, em, info.except_code, info.except_addr, info.exc_info, "SafeSEH: " + reason, context=info.faultContext)
                         return
                 if isExceptHandler4(uc, next_reg.Handler, frame=next_frame, em=em):
                     handleEH4(uc, em, next_frame)
@@ -2665,8 +2673,23 @@ def collectFinallys(uc, em, frame: int, start_level: int, stop_level: int, for_e
     return finallys
 
 
+def releaseUnwindMarker32(em, address, nextFrame):
+    markers = getattr(em, 'dispatcher_marker_stack', ())
+    for index in range(len(markers) - 1, -1, -1):
+        owner, registration, _, marker = markers[index]
+        if marker == address and registration == nextFrame and any(owner is event for event in exceptionStack):
+            del markers[index]
+            owner.dispatcher_marker_active = False
+            owner.redirect_eip = 0
+            return owner
+    return None
+
+
 def rtlUnwindChain(uc, em, target_frame: int, p_exc_record: int,
                    return_value: int, hook_esp: int, target_ip: int = 0):
+    if getattr(uc, 'mfcGuestFrames', None):
+        from .DLLs.emu_helpers.emuSubsystems import MfcModuleState
+        MfcModuleState.abandonCalls(uc, em)
     if em.arch == 64:
         return rtlUnwindChain64(uc, em, target_frame, p_exc_record,
                                 return_value, target_ip)
@@ -2681,6 +2704,7 @@ def rtlUnwindChain(uc, em, target_frame: int, p_exc_record: int,
         ))
         pushed_synthetic = True
     info = exceptionStack[-1]
+    unwoundDispatches = []
     unwind_queue = []
     frame = getSEHChainHead(uc, em.arch)
     while frame not in (SEH_CHAIN_END_32, 0):
@@ -2691,6 +2715,12 @@ def rtlUnwindChain(uc, em, target_frame: int, p_exc_record: int,
         except Exception as e:
             log(f"[UNWIND] could not read frame 0x{frame:x}: {e}")
             break
+        if reg.Handler == SEH_DISPATCHER_MARKER_HANDLER:
+            owner = releaseUnwindMarker32(em, frame, reg.Next)
+            if owner is not None:
+                unwoundDispatches.append(owner)
+                frame = reg.Next
+                continue
         is_eh4 = isExceptHandler4(uc, reg.Handler, frame=frame, em=em)
         is_eh3 = (not is_eh4) and isExceptHandler3(uc, reg.Handler, frame=frame, em=em)
         if is_eh3 or is_eh4:
@@ -2714,6 +2744,10 @@ def rtlUnwindChain(uc, em, target_frame: int, p_exc_record: int,
     new_head = SEH_CHAIN_END_32 if target_frame == 0 else target_frame
     setSEHChainHead(uc, em.arch, new_head)
     log(f"[UNWIND] fs:[0] → 0x{new_head:x}")
+    if unwoundDispatches:
+        exceptionStack[:] = [event for event in exceptionStack if (unwind_queue and event is info)
+                             or not any(event is owner for owner in unwoundDispatches)]
+        em.handling_exception = bool(exceptionStack)
     if not unwind_queue:
         uc.reg_write(UC_X86_REG_EAX, return_value & 0xFFFFFFFF)
         ret_eip = int.from_bytes(bytes(uc.mem_read(hook_esp, 4)), 'little')
@@ -2759,6 +2793,7 @@ def unwindExecuteNext(uc, em):
         info.ret_eax    = 0
         info.in_finally = False
         exceptionStack.pop()
+        em.handling_exception = bool(exceptionStack)
         return
     saved_ebp, finally_addr = info.queue.pop(0)
     log(f"[UNWIND] executing __finally @ 0x{finally_addr:x}  ebp=0x{saved_ebp:x}  "
@@ -2800,14 +2835,27 @@ def callSEHHandler(uc, em, handler: int):
     log(f"[SEH] → handler 0x{handler:x}  esp=0x{esp:x}")
 
 
-def stopUnhandledProcess(uc, em, code, address=None, information=None, rejection=None):
+def stopUnhandledProcess(uc, em, code, address=None, information=None, rejection=None, context=None):
     em.unhandled_terminate = True
     if getattr(em, 'process', None) is not None and getattr(em, 'coverageReplayThread', None) is None and not getattr(em, 'restartCCInProgress', False):
         from .processExecution import terminateCurrentProcess
         if address is not None:
             from .DLLs.emu_helpers.sim_values import emuSimVals
-            em.process.unhandledFault = (code, address, emuSimVals.currentThread, information)
-            em.process.exceptionDispatchFailure = rejection
+            if getattr(em.process, 'unhandledFault', None) is None:
+                from .peDiagnostics import GuestFault
+                em.process.unhandledFault = (code, address, emuSimVals.currentThread, information)
+                em.process.exceptionDispatchFailure = rejection
+                detail = {'architecture': em.arch, 'observation': 'terminal guest fault', 'contextSource': 'exception dispatch' if context is not None else 'unavailable'}
+                em.process.unhandledFaultDetail = detail
+                try:
+                    if context is None and uc.reg_read(UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP) == address:
+                        context = snapshotContext(uc, em.arch)
+                        detail['contextSource'] = 'stopped CPU'
+                    access = information if code in (STATUS_ACCESS_VIOLATION, STATUS_GUARD_PAGE_VIOLATION, 0xC0000006) else None
+                    GuestFault.capture(uc, em, address, access, context, detail)
+                except Exception as error:
+                    detail['captureError'] = type(error).__name__ + ': ' + str(error)
+                    log(traceback.format_exc())
             uc.reg_write(UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP, address)
         terminateCurrentProcess(uc, em, code)
     else:
@@ -2822,15 +2870,17 @@ def dispatchUnhandled(uc, em) -> bool:
         restoreContext(uc, readContext(uc, info.p_context, em.arch), em.arch)
         em.esp_override = None
         return monitor.exception(uc, em, info.except_code, info.except_flags, info.except_addr,
-                                 info.exc_info, None, 0, getattr(info, 'cpp', None), False)
+                                 info.exc_info, None, 0, getattr(info, 'cpp', None), False, faultContext=info.faultContext)
     rip = uc.reg_read(UC_X86_REG_RIP if is64 else UC_X86_REG_EIP)
     log(f"[SEH] dispatchUnhandled called from RIP=0x{rip:016X}")
     if em.unhandled_exception_filter == 0:
         log("[SEH] no UnhandledExceptionFilter registered - stopping")
-        print("[SEH] no UnhandledExceptionFilter registered - stopping")
+        from .parseconf import Configuration
+        if Configuration().emulation_verbose_mode:
+            print("[SEH] no UnhandledExceptionFilter registered - stopping")
         info = exceptionStack.pop()
         recordPostExceptionCoverage(uc, em, rip, False)
-        stopUnhandledProcess(uc, em, info.except_code, info.except_addr, info.exc_info)
+        stopUnhandledProcess(uc, em, info.except_code, info.except_addr, info.exc_info, context=info.faultContext)
         return False
     info = exceptionStack[-1]
     log(f"[SEH] → UnhandledExceptionFilter at 0x{em.unhandled_exception_filter:x}")

@@ -526,6 +526,48 @@ class RegistryClassesKey(RegKey):
     userRoot = r'HKEY_CURRENT_USER\Software\Classes'
     mergedParents = frozenset(('*', r'*\shellex', r'*\shellex\contextmenuhandlers', r'*\shellex\propertysheethandlers', 'appid', 'clsid', 'component categories', 'drive', r'drive\shellex', r'drive\shellex\contextmenuhandlers', r'drive\shellex\propertysheethandlers', 'filetype', 'folder', r'folder\shellex', r'folder\shellex\columnhandler', r'folder\shellex\contextmenuhandlers', r'folder\shellex\extshellfolderviews', r'folder\shellex\propertysheethandlers', r'installer\components', r'installer\features', r'installer\products', 'interface', 'mime', r'mime\database', r'mime\database\charset', r'mime\database\codepage', r'mime\database\content type', 'typelib'))
 
+    @classmethod
+    def viewPath(cls, path, use32):
+        # CLSID and Interface are redirected children of the shared Classes key.
+        branches = ('clsid', 'interface')
+        machineAlias = r'HKEY_LOCAL_MACHINE\SOFTWARE\Wow6432Node\Classes'
+        for root in ('HKEY_CLASSES_ROOT', cls.machineRoot, cls.userRoot, machineAlias):
+            if not path.casefold().startswith(root.casefold() + '\\'):
+                continue
+            suffix = path[len(root) + 1:]
+            if suffix.partition('\\')[0].casefold() in branches:
+                if root == machineAlias:
+                    return cls.machineRoot + '\\Wow6432Node\\' + suffix
+                if use32:
+                    return root + '\\Wow6432Node\\' + suffix
+            break
+        return path
+
+    @classmethod
+    def initializeXmlDocumentNames(cls):
+        registrations = (('{2933BF90-7B36-11D2-B20E-00C04F983E60}', ('Microsoft.XMLDOM', 'MSXML.DOMDocument')), ('{F6D90F11-9C73-11D3-B32E-00C04F990BB4}', ('Msxml2.DOMDocument',)), ('{F5078F32-C551-11D3-89B9-0000F81FE221}', ('Msxml2.DOMDocument.3.0',)), ('{2933BF91-7B36-11D2-B20E-00C04F983E60}', ('Microsoft.FreeThreadedXMLDOM', 'MSXML.FreeThreadedDOMDocument')), ('{F6D90F12-9C73-11D3-B32E-00C04F990BB4}', ('Msxml2.FreeThreadedDOMDocument',)), ('{F5078F33-C551-11D3-89B9-0000F81FE221}', ('Msxml2.FreeThreadedDOMDocument.3.0',)))
+        cls.xmlDocumentClassIds = frozenset(uuid.UUID(classId).bytes_le for classId, names in registrations)
+        for classId, names in registrations:
+            for name in names:
+                RegKey(cls.machineRoot + '\\' + name + r'\CLSID').setValue(RegValueTypes.REG_SZ, classId)
+
+    @classmethod
+    def initializeAutomationClassNames(cls):
+        names = (
+            ('Msxml2.XMLHTTP', '{F6D90F16-9C73-11D3-B32E-00C04F990BB4}'),
+            ('Msxml2.XMLHTTP.3.0', '{F5078F35-C551-11D3-89B9-0000F81FE221}'),
+            ('WinHttp.WinHttpRequest.5.1', '{2087C2F4-2CEF-4953-A8AB-66779B670495}'),
+            ('HNetCfg.FwMgr', '{304CE942-6E39-40D8-943A-B913C40C9CD4}'),
+            ('HNetCfg.FwAuthorizedApplication', '{EC9846B3-2762-4A6B-A214-6ACB603462D2}'),
+        )
+        for name, classId in names:
+            path = cls.machineRoot + '\\' + name + r'\CLSID'
+            key = findRegistryKey(path)
+            if key is None:
+                key = RegKey(path)
+            if findRegistryValue(key, '') is None:
+                key.setValue(RegValueTypes.REG_SZ, classId)
+
     @staticmethod
     def location(path):
         root, _, suffix = path.rstrip('\\').partition('\\')
@@ -552,9 +594,13 @@ class RegistryClassesKey(RegKey):
         machine = physicalRegistryKey(self.physicalPath(self.machineRoot))
         if machine is not None and '\\' in self.suffix:
             parent = ''
-            for part in self.suffix.casefold().split('\\'):
+            parts = self.suffix.casefold().split('\\')
+            userRoot = self.prefix + self.userRoot + '\\'
+            if parts[0] == 'wow6432node':
+                userRoot += parts.pop(0) + '\\'
+            for part in parts:
                 child = parent + '\\' + part if parent else part
-                if parent in self.mergedParents and child not in self.mergedParents and physicalRegistryKey(self.prefix + self.userRoot + '\\' + child) is not None:
+                if parent in self.mergedParents and child not in self.mergedParents and physicalRegistryKey(userRoot + child) is not None:
                     machine = None
                     break
                 parent = child
@@ -911,6 +957,7 @@ def registryPathForOpen(key, subkey, access, em):
         path = path.removeprefix(tx.prefix + '\\')
     software = 'HKEY_LOCAL_MACHINE\\SOFTWARE'
     use32 = bool(access & 0x200) or not access & 0x100 and em.arch == 32
+    path = RegistryClassesKey.viewPath(path, use32)
     if use32 and path.casefold().startswith(software.casefold() + '\\') and not path.casefold().startswith((software + '\\Wow6432Node').casefold()):
         shared = ('Classes', 'Microsoft\\Windows\\CurrentVersion\\App Paths')
         suffix = path[len(software) + 1:]
@@ -930,6 +977,8 @@ RegKey(RegistryClassesKey.userRoot)
 RegKey(RegistryClassesKey.machineRoot + r'\Drive').setValue(RegValueTypes.REG_SZ, 'Drive').setValue(RegValueTypes.REG_BINARY, bytearray.fromhex('d2 01 00 00'), 'EditFlags')
 RegKey("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography").setValue(RegValueTypes.REG_SZ, str(uuid.uuid4()), "MachineGuid")
 RegKey("HKEY_CURRENT_USER\\Control Panel\\Mouse").setValue(RegValueTypes.REG_SZ, "0", "SwapMouseButtons")
+RegistryClassesKey.initializeXmlDocumentNames()
+RegistryClassesKey.initializeAutomationClassNames()
 
 
 def registryDisplayPath(path):
