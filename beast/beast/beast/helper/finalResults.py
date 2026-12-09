@@ -79,6 +79,86 @@ class DefaultResultCall(tuple):
     __slots__ = ()
     isDefaultResult = True
 
+class HeavensGateRecorder:
+    """Owned by one guest process. No hooks, instruction stream or guest buffers."""
+    class TaggedCall(tuple):
+        heavens_gate = True
+
+    def __init__(self, addresses, calls):
+        self.visits = {} if addresses else None
+        self.active = {} if addresses else None
+        self.calls = {} if calls else None
+        self.attempts = []
+
+    @staticmethod
+    def address(pc):
+        return None if pc is None else f'0x{pc:08X}'
+
+    def returned(self, tid, last, resume):
+        start = self.active.pop(tid, None)
+        if start is None:
+            return
+        key = (tid, start, last, resume)
+        self.visits[key] = self.visits.get(key, 0) + 1
+
+    def called(self, kind, name, event):
+        # Count before display and repeat filters. Never classify a call by name alone.
+        key = kind, name
+        self.calls[key] = self.calls.get(key, 0) + 1
+        return self.TaggedCall(event)
+
+    def report(self, metadata):
+        result = {}
+        if self.visits is not None:
+            rows = result['visits'] = [
+                dict(threadId=tid, startAddress=self.address(start), endAddress=self.address(last),
+                     resumeAddress=self.address(resume), count=count)
+                for (tid, start, last, resume), count in self.visits.items()]
+            stops = {s['threadId']: s for s in metadata.get('threadStops', ())}
+            fault = metadata.get('unhandledException') or {}
+            for tid, start in self.active.items():
+                stop = stops.get(tid, {})
+                hit = fault if fault.get('threadId') == tid else {}
+                pc = stop.get('pc') or hit.get('pc')
+                reason = stop.get('reason') or hit.get('code') or stop.get('state')
+                if not stops and not fault and len(self.active) == 1:
+                    pc = pc or metadata.get('finalRIP')
+                    reason = reason or metadata.get('stopReason')
+                rows.append(dict(threadId=tid, startAddress=self.address(start), endAddress=None,
+                                 resumeAddress=None, count=0, stopAddress=pc,
+                                 stopReason=reason or 'No return observed'))
+        if self.calls is not None:
+            result['calls'] = [dict(callType=kind, name=name, count=n)
+                               for (kind, name), n in self.calls.items()]
+            if self.attempts:
+                result['unsupportedSyscalls'] = list(self.attempts)
+        metadata['heavens_gate'] = result
+
+    @staticmethod
+    def text(data, detail):
+        lines = ["*** Heaven's Gate ***", f"Completed round trips    {data['returns']:,}",
+                 f"64-bit instructions      {data['instructions64']:,}"]
+        if data['entries'] > data['returns']:
+            lines.append(f"Switches without an observed return    {data['entries'] - data['returns']:,}")
+        if detail.get('visits'):
+            lines.extend(('', 'Thread      64-bit start        64-bit end          32-bit resume    Round trips'))
+            for row in detail['visits']:
+                begin, end, resume = row['startAddress'], row['endAddress'], row['resumeAddress']
+                lines.append(f"{row['threadId']:<12}{begin:<20}{end or '-':<20}{resume or '-':<17}{row['count']:,}")
+                if not resume:
+                    where = (' at ' + row['stopAddress']) if row.get('stopAddress') else ''
+                    lines.append(f"    Incomplete{where} | {row['stopReason']}")
+        for kind, title in (('WinAPI', 'APIs'), ('Syscall', 'Syscalls')):
+            names = [v['name'] + (f" x {v['count']:,}" if v['count'] > 1 else '')
+                     for v in detail.get('calls', ()) if v['callType'] == kind]
+            if names:
+                lines.extend(('', title))
+                lines.extend('    ' + name for name in names)
+        for row in detail.get('unsupportedSyscalls', ()):
+            lines.append(f"    Unsupported syscall attempt {row['syscallId']} at {row['address']} (thread {row['threadId']})")
+        return '\n'.join(lines)
+
+
 class BeastResults:
     firstCallOrder = None
     writeDefaultReports = os.environ.get('BEAST_WRITE_DEFAULT_REPORTS') != '0'
@@ -213,6 +293,8 @@ class BeastResults:
         result = []
         for _, kind, call in calls:
             record = {'callType': kind, 'name': call[0], 'address': call[1], 'returnType': call[3], 'returnValue': cls.callValue(call[2]), 'parameters': cls.callParameters(call[4], call[5], call[6]), 'bruteForced': bool(call[7])}
+            if getattr(call, 'heavens_gate', False):
+                record['heavens_gate'] = True
             if getattr(call[2], 'callState', None):
                 record['callState'] = call[2].callState
                 record['returnValue'] = None
@@ -341,10 +423,57 @@ class BeastResults:
 
 
     @staticmethod
+    def wow64Text(metadata):
+        data = metadata.get('wow64Execution')
+        if data and 'heavens_gate' in metadata:
+            return HeavensGateRecorder.text(data, metadata['heavens_gate'])
+        if data:
+            return (f"* WoW64 | 64-bit entries {data['entries']:,} | Returns to x86 {data['returns']:,}"
+                    f" | 64-bit instructions {data['instructions64']:,}")
+        return ''
+
+    @staticmethod
+    def childStopLocation(process, thread):
+        # The live CPU may now belong to a different thread. Consult the
+        # scheduler's saved context only for an orderly interruption.
+        context = getattr(thread, 'context', None)
+        if (thread.state not in ('limited', 'stopped') or context is None
+                or getattr(getattr(process, 'uc', None), 'beastHostFaulted', False)):
+            return {}
+        from unicorn import UcError
+        from unicorn.x86_const import UC_X86_REG_EIP, UC_X86_REG_RIP
+        try:
+            wide = process.em.arch == 64 or getattr(process.uc, 'beastWow64', False)
+            pc = context.reg_read(UC_X86_REG_RIP if wide else UC_X86_REG_EIP)
+        except (UcError, AttributeError, TypeError, ValueError):
+            return {}
+        result = {'pc': hex(pc)}
+        maps = getattr(process, 'maps', None)
+        entry = maps.containsAddr(pc) if maps is not None else None
+        if entry and entry.get('name') and isinstance(entry.get('base'), int):
+            result.update(pcOwner=entry['name'], pcOffset=hex(pc - entry['base']))
+        return result
+
+    @classmethod
+    def childStopSuffix(cls, stop):
+        if 'pc' not in stop:
+            return ''
+        label = ' | PC ' + stop['pc']
+        if stop.get('pcOwner'):
+            owner = ' '.join(cls.cleanText(stop['pcOwner']).split())[:120]
+            label += f" ({owner}+{stop['pcOffset']})"
+        return label
+
+    @staticmethod
     def childExecutionStatus(process):
         status = {}
+        mode = getattr(getattr(process, 'execution', None), 'guestMode', None)
+        if mode is not None:
+            status['executionMode'] = mode
         if getattr(process, 'exited', False) and getattr(process, 'exitCode', None) is not None:
             status['exitCode'] = process.exitCode
+        if getattr(process, 'wow64Execution', None):
+            status['wow64Execution'] = dict(process.wow64Execution)
         fault = getattr(process, 'unhandledFault', None)
         if fault is not None:
             from ..peDiagnostics import GuestFault
@@ -354,8 +483,11 @@ class BeastResults:
             if thread.state not in ('limited', 'faulted', 'error', 'stopped'):
                 continue
             item = {'threadId': thread.threadId, 'state': thread.state, 'instructionCount': thread.instructions}
+            item.update(BeastResults.childStopLocation(process, thread))
             if thread.state == 'limited':
                 item['instructionLimit'] = thread.instructionLimit
+                if getattr(thread, 'limitLoopEvidence', None):
+                    item['loopEvidence'] = thread.limitLoopEvidence
             if thread.faultCode is not None:
                 item['faultCode'] = hex(thread.faultCode)
             if thread.faultKind:
@@ -365,6 +497,8 @@ class BeastResults:
             stops.append(item)
         if stops:
             status['threadStops'] = stops
+        if getattr(process, 'heavensGateRecorder', None) is not None:
+            process.heavensGateRecorder.report(status)
         return status
 
     def childRecords(self, processes, primaryEm, *, normalize=False):
@@ -631,6 +765,70 @@ class BeastResults:
                 snapshot.pop(key, None)
         return public
 
+    @classmethod
+    def childStopLines(cls, children, metadata):
+        # The primary exit status and a child fault are separate outcomes.
+        # Keep normal exits quiet, including an explicit nonzero guest exit.
+        limited = {row['threadId'] for row in metadata.get('instructionLimitedThreads', ())}
+        for label, child in children.items():
+            status = child.get('metadata', {})
+            fault = status.get('unhandledException')
+            if not fault and not status.get('threadStops'):
+                continue
+            name = ' '.join(cls.cleanText(label).split())[:220]
+            if fault:
+                line = f"* Child {name} | Unhandled exception {fault['code']} at {fault['pc']} (TID {fault['threadId']:#x})"
+                if 'access' in fault:
+                    line += f" | {fault['access']} at " + fault.get('address', 'unknown address')
+                if fault.get('capture', {}).get('unsupportedCodeMode'):
+                    line += ' | Unsupported code mode'
+                yield line
+            for stop in status.get('threadStops', ()):
+                if stop['state'] == 'limited' and stop['threadId'] in limited:
+                    continue
+                if fault and stop['threadId'] == fault['threadId']:
+                    continue
+                line = f"* Child {name} | TID {stop['threadId']:#x} {stop['state']} after {stop['instructionCount']:,} instructions"
+                line += cls.childStopSuffix(stop)
+                if stop.get('faultCode'):
+                    line += ' | ' + stop['faultCode']
+                if stop.get('reason'):
+                    line += ' | ' + ' '.join(cls.cleanText(stop['reason']).split())[:180]
+                yield line
+
+    @classmethod
+    def screenSummary(cls, metadata, children):
+        lines = [cls.executionSummary(metadata)]
+        issues = list(cls.childStopLines(children, metadata))
+        lines.extend(issues[:5])
+        if len(issues) > 5:
+            lines.append(f"* {len(issues) - 5} more child stops in the report")
+        return '\n'.join(lines)
+
+    @classmethod
+    def loopEvidenceText(cls, event):
+        data = event['loopEvidence']
+        label = data['start']
+        if 'module' in data:
+            name = ' '.join(cls.cleanText(data['module']).split())[:120]
+            label += f" ({name}+{data['offset']})"
+        prefix = f"TID {event['threadId']:#x} | " if 'threadId' in event else ''
+        line = f"* Loop at instruction limit | {prefix}{label} through {data['branch']} | {data['takenBackEdges']:,} backward branches taken"
+        if data['location'] == 'callee':
+            line += ' | Stopped inside a called function'
+        if 'counter' in data:
+            line += f" | Counter {data['counter']:,} | Bound {data['boundExclusive']:,}"
+        if 'estimatedIterationsLeftInPass' in data:
+            line += f" | Estimated iterations left in this pass {data['estimatedIterationsLeftInPass']:,}"
+        if data.get('enclosingLoop'):
+            outer = data['enclosingLoop']
+            line += f" | Enclosing counter {outer['counter']:,} | Bound {outer['boundExclusive']:,}"
+        if data.get('containsCall'):
+            line += ' | Contains a call'
+        if data.get('possibleBufferWrite'):
+            line += ' | Possible buffer write'
+        return line
+
     @staticmethod
     def executionSummary(metadata, *, includeExitOrigin=False):
         line = f"* Total PE time: {metadata['elapsedSeconds']:.3f} s"
@@ -643,7 +841,7 @@ class BeastResults:
         if 'setupError' in metadata:
             line += f" | PE setup error: {metadata['setupError']}"
         for label, stop in (('Reason primary PE stopped', metadata), ('Coverage replay stop', metadata.get('coverageReplayStop', {})),
-                            ('Run failure', metadata.get('runFailure', {}))):
+                            ('Batch stop', metadata.get('batchStop', {})), ('Run failure', metadata.get('runFailure', {}))):
             if 'stopReason' in stop:
                 if stop is metadata and stop.get('hostError', {}).get('guest', {}).get('processRole') in ('child', 'target'):
                     label = 'Reason run stopped'
@@ -733,6 +931,12 @@ class BeastResults:
         if 'metadata' in self.data:
             metadata = self.data['metadata']
             yield '*** Run Metadata ***\n\n' + self.executionSummary(metadata, includeExitOrigin=not apiConsole), True
+            if not apiConsole:
+                for event in (metadata, *metadata.get('instructionLimitedThreads', ())):
+                    if event.get('loopEvidence'):
+                        yield self.loopEvidenceText(event), False
+            if not apiConsole and metadata.get('wow64Execution'):
+                yield self.wow64Text(metadata), False
             for stop in (metadata, metadata.get('coverageReplayStop', {}), metadata.get('runFailure', {})):
                 if 'hostError' in stop:
                     error = stop['hostError']
@@ -772,6 +976,8 @@ class BeastResults:
                 yield from self.libraryFailureText(childReport)
                 if not apiConsole:
                     metadata = childReport.get('metadata', {})
+                    if metadata.get('wow64Execution'):
+                        yield self.wow64Text(metadata), False
                     if 'exitCode' in metadata:
                         yield f"* Child process exit code: {metadata['exitCode']:#x}", False
                     if 'unhandledException' in metadata:
@@ -780,13 +986,19 @@ class BeastResults:
                         if 'access' in fault:
                             label += f" | {fault['access']} at " + fault.get('address', 'unknown address')
                         yield label, False
+                        mode = fault.get('capture', {}).get('unsupportedCodeMode')
+                        if mode:
+                            yield '* ' + mode, False
                     for stop in metadata.get('threadStops', ()):
                         label = f"* Child thread {stop['threadId']:#x} {stop['state']} after {stop['instructionCount']:,} instructions"
+                        label += self.childStopSuffix(stop)
                         if stop.get('faultCode'):
                             label += f" ({stop.get('faultKind', 'fault')} {stop['faultCode']})"
                         if stop.get('reason'):
                             label += ' | ' + stop['reason']
                         yield label, False
+                        if stop.get('loopEvidence'):
+                            yield self.loopEvidenceText(stop), False
                 repeats = childReport.get('api_repeat_summary')
                 if not apiConsole and repeats:
                     yield NoisyApis.patternText(repeats), True

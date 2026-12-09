@@ -285,6 +285,15 @@ class Coverage():
             self.regs = dict(zip(controller.registerNames, controller.snapshotRegs.read(uc)))
         elif em.arch == 32 and controller is not None:
             self.regs = self.readHybridRegisters32(uc)
+        elif (controller is None and type(uc) is sectionMemory.CoverageSectionUc
+                and getattr(uc.reg_read, '__func__', None) is UcIntel.reg_read
+                and callable(getattr(uc, '_do_reg_read_batch', None))):
+            # Share block mode's register reader. Keep exactly the same fields.
+            batch = getattr(uc, 'coverageRegisterReader', None)
+            if batch is None or batch.count != len(self.regs):
+                ids = tuple(globals()['UC_X86_REG_' + name.upper()] for name in self.regs)
+                batch = uc.coverageRegisterReader = RegisterReadBuffer(ids, 64)
+            self.regs = dict(zip(self.regs, batch.read(uc)))
         else:
             for reg, val in self.regs.items():
                 self.regs[reg] = int(constConvert(uc, reg))
@@ -300,12 +309,13 @@ class Coverage():
             with open ('coverage_mem_tmp.bin', 'wb') as f:
                 f.write(uc.mem_read(0x10000000, 0x10050000))
 
-        # Save stack bytes
-        amt=em.codeCoverageStackAmt
-        if getattr(uc, 'beastHybridHooks', None) is not None:
-            sp, bp = ('esp', 'ebp') if em.arch == 32 else ('rsp', 'rbp')
-            self.stackStart, self.stack = self.captureStackWindow(uc, self.regs[sp], amt)
-            self.frameStart, self.ebpStack = self.captureStackWindow(uc, self.regs[bp], amt)
+        # Keep the original register layout. Store each ordinary stack byte once.
+        if em.arch == 32:
+            sp, bp = self.regs['esp'], self.regs['ebp']
+        else:
+            sp, bp = self.regs['rsp'], self.regs['rbp']
+        self.captureStackWindows(uc, sp, bp, em.codeCoverageStackAmt)
+        if controller is not None:
             if em.arch == 32 or isinstance(controller, HybridCoverageHooks):
                 windowCacheName = 'beastLastStackWindows32' if em.arch == 32 else 'beastLastStackWindows64'
                 previous = getattr(uc, windowCacheName, None)
@@ -316,52 +326,6 @@ class Coverage():
                         self.ebpStack = previous[1]
                 if previous is None or self.stack is not previous[0] or self.ebpStack is not previous[1]:
                     setattr(uc, windowCacheName, (self.stack, self.ebpStack))
-        elif em.arch == 32:
-            esp = self.regs['esp']
-            ebp = self.regs['ebp']
-            stack_bytes_len = ebp - esp
-            if stack_bytes_len < 0:
-                stack_bytes_len = STACK_ADDR - esp
-            # print ("stack_bytes_len", stack_bytes_len, "esp", hex(esp), "ebp", hex(ebp))
-
-            
-            try:
-                # print ("new_stack", hex(esp -amt), hex(esp+amt*2), "ebp", hex(esp -amt), hex(esp+amt*2))
-                self.stack = bytes(uc.mem_read(esp-amt, amt*2))
-                # print (binaryToStr(self.stack))
-            except:
-                if em.showCCDebugInfo:
-                    print (red+"\t[*] "+whi+ "Code coverage: Could not capture memory pointed to by esp - memory not valid: "+res2, hex(esp))
-            try:
-                # print ("new_stack_ebp", hex(esp -amt), hex(esp+amt*2), "ebp", hex(esp -amt), hex(esp+amt*2))
-                self.ebpStack = bytes(uc.mem_read(ebp-amt, amt*2))
-                # print ("stack size", len(self.ebpStack))
-            except:
-                if em.showCCDebugInfo:
-                    print (red+"\t[*] "+whi+ "Code coverage: Could not capture memory pointed to by ebp - memory not valid: "+res2, hex(ebp))
-        elif em.arch == 64:
-            rsp = self.regs['rsp']
-            rbp = self.regs['rbp']
-            try:
-                self.stack = bytes(uc.mem_read(rsp-amt, amt*2))
-                # print (binaryToStr(self.stack))
-            except:
-                if em.showCCDebugInfo:
-                    print (red+"\t[*] "+whi+ "Code coverage: Could not capture memory pointed to by rsp - memory not valid: "+res2, hex(rsp))
-            try:
-                self.ebpStack = bytes(uc.mem_read(rbp-amt, amt*2))
-                # print ("stack size", len(self.ebpStack))
-            except:
-                if em.showCCDebugInfo:
-                    print (red+"\t[*] "+whi+ "Code coverage: Could not capture memory pointed to by rbp - memory not valid: "+res2, hex(rbp))
-
-        # else:
-        #    rsp = self.regs['rsp']
-        #    rbp = self.regs['rbp']
-        #    stack_bytes_len = rbp - rsp
-        #    if stack_bytes_len < 0:
-        #        stack_bytes_len = STACK_ADDR - rsp
-        #    self.stack = bytes(uc.mem_read(rsp, stack_bytes_len))
         coverageAdds.add(address)
         coverageLiveAdds.add(address)
 
@@ -386,13 +350,35 @@ class Coverage():
             address += size
             offset += size
 
-    def captureStackWindow(self, uc, center, amount):
+    def captureStackWindows(self, uc, sp, bp, amount):
+        # Only merge overlapping ordinary RAM. Preserve distinct reads for
+        # devices, host-backed regions, hooked pages and section views.
+        if abs(sp - bp) < amount * 2:
+            low, high = (sp, bp) if sp <= bp else (bp, sp)
+            lo, hi = low - amount, high + amount
+            gran = maps.hookGran
+            first, last = lo & -gran, (hi - 1) & -gran
+            if (0 <= lo < hi <= 1 << em.arch and hasattr(uc, 'beastHostRanges')
+                    and argumentStackRange(uc, lo, hi)
+                    and not getattr(uc, 'beastSectionWriteHooks', None)
+                    and first not in maps.hookPages
+                    and (first == last or not any(p in maps.hookPages
+                                                  for p in range(first + gran, last + 1, gran)))):
+                pair = self.captureStackWindow(uc, low, amount, high)
+                if pair is not None:
+                    self.stackStart, self.stack = pair
+                    self.frameStart, self.ebpStack = self.stackStart, b''
+                    return
+        self.stackStart, self.stack = self.captureStackWindow(uc, sp, amount)
+        self.frameStart, self.ebpStack = self.captureStackWindow(uc, bp, amount)
+
+    def captureStackWindow(self, uc, center, amount, upper=None):
         lo = max(0, center - amount)
-        hi = min(1 << em.arch, center + amount)
+        hi = min(1 << em.arch, (center if upper is None else upper) + amount)
         if hi <= lo:
             return lo, b''
         limits = getattr(uc, 'coverageWindowLimits', None)
-        key = center, amount
+        key = (center, amount) if upper is None else (center, amount, upper)
         if limits and uc.coverageRegionIndex is not None:
             saved = limits.get(key)
             if saved is not None:
@@ -406,12 +392,16 @@ class Coverage():
                 except UcError:
                     limits.pop(key, None)
         try:
+            if (upper is None and hi - lo == 2 * amount and type(uc) is sectionMemory.CoverageSectionUc
+                    and getattr(uc.mem_read, '__func__', None) is UcIntel.mem_read
+                    and argumentStackRange(uc, lo, hi)):
+                return lo, mem_read_fast(uc, lo, hi - lo)
             return lo, bytes(uc.mem_read(lo, hi - lo))
         except UcError as error:
             from unicorn import UC_ERR_READ_UNMAPPED
             remember = (limits is not None and error.errno == UC_ERR_READ_UNMAPPED
-                        and isinstance(getattr(uc, 'beastHybridHooks', None), HybridCoverageHooks)
-                        and uc.beastHybridHooks.ordinaryTransferRange(uc, lo, hi))
+                        and (upper is not None or (hasattr(uc, 'beastHostRanges')
+                             and argumentStackRange(uc, lo, hi))))
 
         spans = []
         lookup = getattr(uc, 'coverageRegions', None)
@@ -429,6 +419,9 @@ class Coverage():
             limits.clear()
         for start, end in spans:
             if start <= center <= end:
+                # An unmapped hole between the pointers requires two windows.
+                if upper is not None and upper > end:
+                    return None
                 try:
                     data = bytes(uc.mem_read(start, end - start))
                 except UcError:
@@ -437,8 +430,12 @@ class Coverage():
                     limits[key] = start, end - start
                 return start, data
         else:
+            if upper is not None:
+                return None
             if remember:
                 limits[key] = lo, 0
+        if upper is not None:
+            return None
         if em.showCCDebugInfo:
             print(f"[Coverage] No readable stack window at {center:#x}")
         return lo, b''
@@ -524,6 +521,20 @@ class Coverage():
             return None
         for label, address, data in (('stack', self.stackStart, self.stack), ('frame', self.frameStart, self.ebpStack)):
             if data:
+                # The coverage engine invalidates this index on every mapping change.
+                # Validate saved ranges without reading the stack or touching devices.
+                if type(uc) is sectionMemory.CoverageSectionUc:
+                    hole = address
+                    end = address + len(data)
+                    for first, last, _ in uc.coverageRegions(address, end):
+                        if first > hole:
+                            break
+                        hole = last + 1
+                        if hole >= end:
+                            break
+                    if hole < end:
+                        return label, address, len(data), hole
+                    continue
                 try:
                     uc.mem_read(address, len(data))
                 except UcError as error:
@@ -2853,17 +2864,39 @@ class ExecutionProgress:
         self.nextTime = now + 180
         reg = 'EIP' if em.arch == 32 else 'RIP'
         message = f"[Progress] {reg}=0x{address:0{em.arch // 4}X}  instructions={count:,}  recent={rate:,.0f} instr/s"
+        if Configuration().emulation_verbose_mode:
+            message += self.loopStatus(em, address)
+        print(message, flush=True)
+
+    @staticmethod
+    def loopStatus(em, address):
+        # Only called when the existing three-minute progress line is due.
+        # Nothing is retained across updates, thread switches or replays.
+        if not em.loopStates:
+            return ''
+        uc = getattr(getattr(em, 'process', None), 'uc', None)
+        if uc is not None and not getattr(em, 'restartCCInProgress', False):
+            row = peDiagnostics.LoopEvidence.capture(uc, em, address)
+            if row and 'counter' in row:
+                prefix = 'caller ' if row['location'] == 'callee' else ''
+                text = f"  {prefix}counter={row['counter']:,}/{row['boundExclusive']:,}"
+                outer = row.get('enclosingLoop')
+                if outer:
+                    text += f"  outer={outer['counter']:,}/{outer['boundExclusive']:,}"
+                return text
         loops = (state for state in em.loopStates.values() if state['start'] <= address <= state['end'])
         active = max(loops, key=lambda state: state['total'], default=None)
         if active is not None:
-            message += f"  active loop=0x{active['start']:X}..0x{active['end']:X} ({active['total']:,} iterations)"
-        print(message, flush=True)
+            return f"  active loop=0x{active['start']:X}..0x{active['end']:X} ({active['total']:,} iterations)"
+        return ''
 
 
 def recordPeStop(uc, em, reason, scope='Emulation', count=None, limit=None):
-    register = 'EIP' if em.arch == 32 else 'RIP'
-    pc = uc.reg_read(UC_X86_REG_EIP if em.arch == 32 else UC_X86_REG_RIP)
-    address = f"0x{pc:0{em.arch // 4}X}"
+    native = getattr(uc, 'beastCodeContext', None)
+    wide = em.arch == 64 or (native is not None and native.active)
+    register = 'RIP' if wide else 'EIP'
+    pc = uc.reg_read(UC_X86_REG_RIP if wide else UC_X86_REG_EIP)
+    address = f"0x{pc:0{16 if wide else 8}X}"
     metadata = getattr(em, 'peRunMetadata', None)
     if metadata is not None and scope in ('Emulation', 'Coverage replay'):
         stop = metadata if scope == 'Emulation' else metadata.setdefault('coverageReplayStop', {})
@@ -2875,6 +2908,10 @@ def recordPeStop(uc, em, reason, scope='Emulation', count=None, limit=None):
                 stop['unhandledException'] = peDiagnostics.GuestFault.report(process, em.arch, fault)
             if getattr(process, 'unsupportedRuntime', None):
                 stop['unsupportedRuntime'] = dict(process.unsupportedRuntime)
+            if getattr(process, 'wow64Execution', None):
+                stop['wow64Execution'] = dict(process.wow64Execution)
+                if getattr(process, 'heavensGateRecorder', None) is not None:
+                    process.heavensGateRecorder.report(stop)
             from .processExecution import describePrimaryStop
             describePrimaryStop(em, stop)
         if count is not None:
@@ -2884,10 +2921,203 @@ def recordPeStop(uc, em, reason, scope='Emulation', count=None, limit=None):
     return register, address
 
 
-def reportInstructionLimit(uc, em, count, limit, scope):
+def reportInstructionLimit(uc, em, count, limit, scope, thread=None):
     reg, address = recordPeStop(uc, em, 'instruction limit', scope, count, limit)
+    if thread is not None or scope == 'Emulation':
+        evidence = peDiagnostics.LoopEvidence.capture(uc, em, int(address, 16))
+        if thread is not None:
+            thread.limitLoopEvidence = evidence
+        elif evidence and getattr(em, 'peRunMetadata', None) is not None:
+            em.peRunMetadata['loopEvidence'] = evidence
     message = f"[STOP] {scope} instruction limit reached  {reg}={address}"
     print(message, flush=True)
+
+
+class Wow64Code:
+    """Per-thread native code region inside a 32-bit WoW64 PE."""
+    transfers = frozenset(('retf', 'retfq', 'ljmp', 'lcall', 'iret', 'iretd', 'iretq'))
+    decoder = None
+
+    def __init__(self, thread):
+        self.thread = thread
+        self.pending = True
+        self.active = False
+        self.nativeView = getattr(thread.process, 'wow64Environment', None)
+        self.callSite = None
+
+    @classmethod
+    def arm(cls, uc, em):
+        # The CPU performs the transfer. Determine its outcome from CS, not
+        # the requested selector or the contents of the guest stack.
+        from .processExecution import ensureInitialThread
+        thread = ensureInitialThread(uc, em)
+        thread.wow64Code = uc.beastCodeContext = cls(thread)
+
+    def current(self, uc, em):
+        if not self.pending:
+            return self.active
+        self.pending = False
+        self.SegCs = uc.reg_read(UC_X86_REG_CS)
+        bits = peDiagnostics.GuestFault.instructionBits(uc, em.arch, self, {})
+        if bits != 64:
+            if self.active:
+                self.summary['returns'] += 1
+                if self.recorder is not None and self.recorder.visits is not None:
+                    self.recorder.returned(self.thread.threadId, self.gateEnd, uc.reg_read(UC_X86_REG_EIP))
+            self.active = False
+            self.thread.wow64Code = uc.beastCodeContext = None
+            return False
+        if not self.active:
+            self.active = True
+            process = self.thread.process
+            if not hasattr(process, 'wow64Execution'):
+                process.wow64Execution = dict(entries=0, returns=0, instructions64=0)
+                view = getattr(process, 'wow64Environment', None)
+                if view is not None and view.error:
+                    process.wow64Execution['nativeLoaderError'] = view.error
+                settings = getattr(em, 'apiTraceSettings', None) or {}
+                addresses = settings.get('recordGateAddresses', False)
+                calls = settings.get('recordGateCalls', False)
+                if addresses or calls:
+                    from .helper.finalResults import HeavensGateRecorder
+                    process.heavensGateRecorder = HeavensGateRecorder(addresses, calls)
+            self.recorder = getattr(process, 'heavensGateRecorder', None)
+            if self.recorder is not None and self.recorder.visits is not None:
+                self.gateEnd = None
+                self.recorder.active[self.thread.threadId] = uc.reg_read(UC_X86_REG_RIP)
+            self.summary = process.wow64Execution
+            self.summary['entries'] += 1
+        return True
+
+    def unsupported(self, uc, em, address, operation):
+        if not em.restartCCInProgress:
+            reason = f'Unsupported WoW64 operation in 64-bit code at {address:#x} ({operation})'
+            self.thread.error = self.summary['stopReason'] = reason
+            self.thread.state = 'stopped'
+        uc.emu_stop()
+
+    @staticmethod
+    def visit(em, address, size):
+        global traversedAddsTotalSize, stopProcessCC
+        # Count actual visits. The existing x86 snapshot format cannot
+        # restore a 64-bit register set for alternate native branches.
+        if address not in traversedAdds:
+            if em.restartCCInProgress:
+                em.restartSeen.add(address)
+            traversedAdds.add(address)
+            if size < 15:
+                traversedAddsDict[address] = size
+                traversedAddsTotalSize += size
+        elif em.restartCCInProgress and em.StopExecutingAfterTraversed:
+            stopProcessCC = True
+        if address in coverageLiveAdds:
+            Coverage.deleteAtAddress(address)
+
+    class NativeArguments:
+        # Supply native argument width to an existing simulation without
+        # changing the 32-bit process, its loader or its live architecture.
+        arch = 64
+
+        def __init__(self, em):
+            self.source = em
+
+        def __getattr__(self, name):
+            return getattr(self.source, name)
+
+    def nativeLoaderCall(self, uc, em, address, binding):
+        from .DLLs.emu_helpers.handles import HandleOperationError
+        view = self.nativeView
+        name, original = binding
+        if bytes(uc.mem_read(address, len(original))) != original:
+            return False
+        # Only modeled exports of the mapped DLL can arrive here. All memory,
+        # handles, sections and target processes belong to the simulation.
+        stack = uc.reg_read(UC_X86_REG_RSP)
+        try:
+            view.checkBuffer(stack, 8)
+            target = int.from_bytes(uc.mem_read(stack, 8), 'little')
+        except (HandleOperationError, UcError):
+            self.unsupported(uc, em, address, 'unreadable native return address')
+            return True
+        caller = self.callSite if self.callSite is not None else address
+        if name == 'LdrGetProcedureAddress':
+            args = [uc.reg_read(r) for r in (UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R8, UC_X86_REG_R9)]
+            status, values = view.procedure(*args)
+            result = {0: 'STATUS_SUCCESS', 0xc0000005: 'STATUS_ACCESS_VIOLATION',
+                      0xc000000d: 'STATUS_INVALID_PARAMETER', 0xc000007a: 'STATUS_PROCEDURE_NOT_FOUND',
+                      0xc000007b: 'STATUS_INVALID_IMAGE_FORMAT', 0xc0000135: 'STATUS_DLL_NOT_FOUND'}.get(status, hex(status))
+            event = (name, hex(caller), result, 'NTSTATUS', values,
+                     ['PVOID','PANSI_STRING','ULONG','PVOID *'],
+                     ['DllHandle','ProcedureName','ProcedureNumber','ProcedureAddress'], False)
+        elif name[2:] in ('MapViewOfSection', 'UnmapViewOfSection'):
+            api = CustomWinSysCalls()
+            mapping = name[2:] == 'MapViewOfSection'
+            handler = api.NtMapViewOfSection if mapping else api.NtUnmapViewOfSection
+            try:
+                if mapping:
+                    view.checkBuffer(stack + 40, 48)
+                event = api.winApiToSyscall(uc, address, stack, caller, self.NativeArguments(em), handler)
+            except (HandleOperationError, UcError, TypeError):
+                self.unsupported(uc, em, address, name + ' argument or simulation error')
+                return True
+            status = uc.reg_read(UC_X86_REG_RAX) & 0xffffffff
+            name = event[0]
+        else:
+            return False
+        tid = self.thread.threadId
+        if self.recorder is not None and self.recorder.calls is not None:
+            event = self.recorder.called('WinAPI', name, event)
+        if logCall(name, event, em, 'ntdll.dll', tid, order=CallJournal.nextOrder()):
+            trace = beginApiTrace(em, caller, name, 'ntdll.dll', outFile, (whi, gre, yel, cya, res), tid)
+            endApiTrace(trace, status)
+        uc.reg_write(UC_X86_REG_RAX, status & 0xffffffff)
+        uc.reg_write(UC_X86_REG_RSP, stack + 8)
+        uc.reg_write(UC_X86_REG_RIP, target)
+        self.callSite = None
+        return True
+
+    def observe(self, uc, em, address, size, line):
+        if not self.current(uc, em):
+            return False
+        if not 1 <= size <= 15:
+            raise UcError(UC_ERR_INSN_INVALID)
+        if address > 0xffffffff and self.nativeView is not None:
+            binding = self.nativeView.nativeTargets.get(address)
+            if binding and self.nativeLoaderCall(uc, em, address, binding):
+                return True
+        if Wow64Code.decoder is None:
+            Wow64Code.decoder = Cs(CS_ARCH_X86, CS_MODE_64)
+        code = bytes(mem_read_fast(uc, address, size))
+        width, name, operands, _ = _single_disasm_fast(code, address, self.decoder)
+        if width != size:
+            self.unsupported(uc, em, address, 'instruction decode')
+            return True
+        if em.verbose:
+            outFile.write(line + '[x64] ' + name + ' ' + operands + '\n')
+        if em.timeless_debugging_stack:
+            stackFile.write('  [x64] ' + name + ' ' + operands)
+        if em.enableProcessProvenance:
+            processProvenance.observeInstruction(uc, address, size)
+        if em.codeCoverage:
+            self.visit(em, address, size)
+        if (name in ('syscall', 'sysenter', 'sysret', 'sysretq', 'sysexit')
+                or (name == 'int' and operands.lower() in ('0x2e', '46'))):
+            if (self.recorder is not None and self.recorder.calls is not None
+                    and name in ('syscall', 'sysenter', 'int') and not em.restartCCInProgress):
+                self.recorder.attempts.append(dict(threadId=self.thread.threadId, address=hex(address),
+                                                   syscallId=hex(uc.reg_read(UC_X86_REG_EAX))))
+            self.unsupported(uc, em, address, name)
+        elif address in runtimeThunkNames or ((address & ~0xffff) in maps.hookPages and address in st.liveExportDict):
+            self.unsupported(uc, em, address, '32-bit API dispatch')
+        else:
+            if name == 'call':
+                self.callSite = address
+            self.summary['instructions64'] += 1
+            if name in self.transfers:
+                self.pending = True
+                if self.recorder is not None and self.recorder.visits is not None:
+                    self.gateEnd = address
+        return True
 
 
 def hook_code(uc, address, size, user_data):
@@ -3032,6 +3262,11 @@ def hook_code(uc, address, size, user_data):
         stackFile.write(timelessStack )
 
 
+    nativeCode = getattr(uc, 'beastCodeContext', None)
+    if nativeCode is not None and nativeCode.observe(uc, em, address, size, instructLine):
+        bad_instruct_count = 0
+        return
+
     if address != EXTRA_ADDR and address in runtimeThunkNames:
         thunkName = runtimeThunkNames[address]
         if em.verbose:
@@ -3166,6 +3401,12 @@ def hook_code(uc, address, size, user_data):
         except Exception:
             pass
         raise exp.WindowsException(exp.STATUS_ILLEGAL_INSTRUCTION)
+
+    if mnemonic in Wow64Code.transfers and getattr(uc, 'beastWow64', False):
+        if em.codeCoverage:
+            Wow64Code.visit(em, address, size)
+        Wow64Code.arm(uc, em)
+        return
 
     if needsHandling and (em.breakOutOfLoops or em.loopBreakHotkey) and mnemonic.startswith("ret"):
         for key, state in list(em.loopStates.items()):
@@ -4300,6 +4541,7 @@ def registerPrimaryProcess(uc, em, raw=False):
 
 
 class HybridExecutionHooks:
+    managedChild = False
     minimum = 8
     planLimit = 64
     directConditions = frozenset(('ja', 'jae', 'jb', 'jbe', 'je', 'jg', 'jge', 'jl',
@@ -4902,7 +5144,9 @@ class HybridExecutionHooks:
                 or any(begin < high and low <= end for low, high in self.guestDllSections))
 
     def installFixed(self, uc):
-        limit = (1 << self.em.arch)-1
+        # Extend the existing final precise range to cover native code, without
+        # adding a callback or changing which x86 blocks qualify for batching.
+        limit = (1 << (64 if getattr(uc, 'beastWow64', False) else self.em.arch)) - 1
         edges = {0, limit+1}
         for a in self.fixed:
             edges.update((a,a+1))
@@ -4972,7 +5216,7 @@ class HybridExecutionHooks:
     def canBatch(self, uc, thread, starts, end, operandRegisters=None, debugRegistersClear=False, nativeBudget=False):
         e = self.em
         if (thread is None or thread is not getattr(e.process, 'initialThread', None)
-                or not thread.isInitial or thread.state != 'running' or self.data is not None
+                or not (thread.isInitial or self.managedChild) or thread.state != 'running' or self.data is not None
                 or cleanStackFlag or stopProcess or stopProcessCC or e.debug or e.verbose
                 or e.timeless_debugging_stack or e.enableProcessProvenance or e.runSigsBefore
                 or (e.restartCCInProgress and not isinstance(self, HybridCoverageHooks)) or getattr(e, 'msgTrace', False)
@@ -5413,6 +5657,7 @@ class HybridCoverageHooks(HybridExecutionHooks):
         self.chainRuns = self.chainBlocks = self.chainInstructions = 0
         self.primaryChains = (0, 0, 0)
         self.exactObserverMode = False
+        self.wow64Precise = False
         self.refreshObserverBlocks = False
         self.observerRangeStart = None
         self.countPlans = {}
@@ -6171,7 +6416,7 @@ class HybridCoverageHooks(HybridExecutionHooks):
         while self.rangeHandles:
             uc.hook_del(self.rangeHandles[-1])
             self.rangeHandles.pop()
-        if self.exactObserverMode:
+        if self.exactObserverMode or self.wow64Precise:
             if observerRanges:
                 self.rangeHandles.extend(observerRanges)
             else:
@@ -6600,6 +6845,17 @@ class HybridCoverageHooks(HybridExecutionHooks):
                 self.progress.checkpoint(em, address, self.progressClock())
         if self.retired or self.exactObserverMode:
             return
+        nativeCode = getattr(uc, 'beastCodeContext', None)
+        if nativeCode is not None or self.wow64Precise:
+            wide = nativeCode is not None and nativeCode.current(uc, em)
+            if self.inSlice and wide != self.wow64Precise:
+                # Swap ranges outside Unicorn. Do not retire or count the
+                # first instruction at the destination during this handoff.
+                self.request = address, 'wow64', wide
+                uc.emu_stop()
+                return
+            if wide:
+                return
         if self.inSlice and not em.restartCCInProgress:
             # A declined loop stays declined until the visit table is cleared.
             if (address == self.loopHead or em.programCounter >= self.progressCounter
@@ -6830,6 +7086,11 @@ class HybridCoverageHooks(HybridExecutionHooks):
                 if self.request is None:
                     return
                 begin, lo, hi = self.request
+                if lo == 'wow64':
+                    self.wow64Precise = hi
+                    self.setRanges(uc)
+                    uc.ctl_flush_tb()
+                    continue
                 if lo == 'refresh-observer':
                     self.setRanges(uc)
                     uc.ctl_flush_tb()
@@ -7278,8 +7539,64 @@ class HybridCoverageHooks(HybridExecutionHooks):
         return False
 
 
+class ChildHybridHooks(HybridCoverageHooks):
+    """Reuse the PE block engine inside a scheduled child thread's time slice."""
+    managedChild = True
+
+    def __init__(self, execution, precise):
+        super().__init__()
+        self.execution = execution
+        self.precise = precise
+        self.scheduler = execution.schedulerProcess.em
+        self.counterOffset = None
+
+    def canBatch(self, uc, thread, starts, end, operandRegisters=None, debugRegistersClear=False, nativeBudget=False):
+        if (self.counterOffset is None or self.scheduler.processExecutionPending
+                or getattr(self.em.process, 'debugEventPending', False)
+                or getattr(self.em.process, 'guestDebugger', None) is not None
+                or self.execution.returnAddress in starts
+                or getattr(self.execution, 'startupFailureAddress', None) in starts):
+            return False
+        return super().canBatch(uc, thread, starts, end, operandRegisters, debugRegistersClear, nativeBudget)
+
+    def ordinary(self, uc, address, size, data):
+        # The native block engine accounts through the current thread's timer.
+        # Publish it before limits, batch cancellation or an API can inspect it.
+        thread = self.execution.thread
+        if self.counterOffset is not None:
+            thread.instructions = self.counterOffset + self.em.programCounter
+        self.precise(uc, address, size, self.execution)
+        # A modeled API can consume extra virtual instructions without
+        # advancing the scheduler by the same amount.
+        if self.counterOffset is not None:
+            left = thread.instructionLimit - thread.instructions
+            if left < thread.schedulerSliceLimit:
+                thread.schedulerSliceLimit = min(thread.schedulerSliceLimit,
+                                                 max(1, thread.sliceInstructions + left))
+
+    def run(self, uc, begin, until, thread):
+        if self.inSlice:
+            raise RuntimeError('Nested child block execution')
+        previous = getattr(thread, 'schedulerSliceLimit', None)
+        quantum = getattr(self.scheduler, 'threadTimeSlice', 1024)
+        # Never run a batch past a context switch or an individual thread cap.
+        # The ordinary hook owns the final boundary and stop reason.
+        remaining = max(0, thread.instructionLimit - thread.instructions)
+        thread.schedulerSliceLimit = min(previous or quantum, quantum,
+                                         max(1, thread.sliceInstructions + remaining))
+        self.counterOffset = thread.instructions - self.em.programCounter
+        try:
+            return super().run(uc, begin, until, thread)
+        finally:
+            thread.instructions = self.counterOffset + self.em.programCounter
+            self.counterOffset = None
+            thread.schedulerSliceLimit = previous
+
+
 def saveConditionalCoverage(uc, address, size, jumpAddr, jmpFlag, mnemonic):
     global coverage_num
+    if jumpAddr == address + size:
+        return  # Both outcomes reach the same instruction.
     eflags = uc.reg_read(UC_X86_REG_EFLAGS)
     if boolFollowJump(jmpFlag, mnemonic, eflags, uc, em.arch):
         if jumpAddr != -1 and jumpAddr not in coverageAdds and jumpAddr not in traversedAdds:
@@ -7345,8 +7662,8 @@ def test_i386PE(mode, code, fullPath, PE_path, ourEntryPoint, em: EMU, block=Fal
     em.resetLoopBreakHotkey()
     cpu_model = UC_CPU_X86_HASWELL # to bypass cpuid brand checking anti-analysis
     # mu = Uc(UC_ARCH_X86, mode, cpu_model)
-    engineClass = sectionMemory.CoverageSectionUc if block and em.codeCoverage else sectionMemory.SectionUc
-    mu = engineClass(UC_ARCH_X86, mode, cpu_model)
+    engineClass = sectionMemory.CoverageSectionUc if em.codeCoverage else sectionMemory.SectionUc
+    mu = sectionMemory.peEngine(engineClass, mode, cpu_model, em)
     mu.beastObserveMixed = block
     mu.beastStandardMemory = True
     registerPrimaryProcess(mu, em)
@@ -9870,7 +10187,14 @@ def startEmuPE(data, vb, fullPath, PE_path, n, sBy, em, *, deferSummary=False):
         if count is not None and count != programCounter:
             em.peRunMetadata['primaryProcessInstructionCount'] = programCounter
         if not deferSummary:
-            print(BeastResults.executionSummary(em.peRunMetadata))
+            children = {}
+            for pid, process in st.processes.items():
+                if getattr(process, 'em', None) is em or getattr(process, 'execution', None) is None:
+                    continue
+                status = BeastResults.childExecutionStatus(process)
+                if status.get('unhandledException') or status.get('threadStops'):
+                    children[f'{process.processInfo.getName()} (PID {pid})'] = {'metadata': status}
+            print(BeastResults.screenSummary(em.peRunMetadata, children))
 
 
 @binaryArtifacts.withArtifactCapture

@@ -2839,8 +2839,11 @@ class MemoryMap:
         return None
 
     def maxEnd(self):
-        if not self._byBase: return 0
-        return max(e["end"] for e in self._byBase.values())
+        # Allocation hints for Win32 runtime slots must ignore native-only mappings.
+        process = getattr(self, 'apiProcess', None)
+        win32 = getattr(getattr(process, 'em', None), 'arch', None) == 32
+        return max((e['end'] for e in self._byBase.values()
+                    if not e.get('wow64Native') and (not win32 or e['end'] <= 1 << 32)), default=0)
 
     def computeImageSpan(self, info):
         preferredBase = int(getattr(info, "imageBase", 0) or 0)

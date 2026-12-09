@@ -21832,7 +21832,8 @@ def special(checkDeobfuscation=False, *, interactive=False):
         raise SystemExit(130) from None
     finally:
         if em.peRunMetadata is not None:
-            print(BeastResults.executionSummary(em.peRunMetadata))
+            summary = results.data.get('metadata', em.peRunMetadata)
+            printReportSection(BeastResults.screenSummary(summary, results.data.get('childProcesses', {})))
         printHookDefaults(results)
 
 def specialOld():

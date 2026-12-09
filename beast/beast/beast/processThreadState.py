@@ -30,6 +30,10 @@ class PrimaryStartupFrame:
     @classmethod
     def install(cls, uc, em, stack, modules, fallback):
         width = em.arch // 8
+        if getattr(uc, 'beastWow64', False):
+            from .processLoader import Wow64Environment
+            view = Wow64Environment.initialize(em.process)
+            view.startThread(sim_values.emuSimVals.currentThread, em.process.winStructs.tib_addr)
         slot = stack - width
         sp = x86_const.UC_X86_REG_RSP if width == 8 else x86_const.UC_X86_REG_ESP
         uc.reg_write(sp, slot)
@@ -111,6 +115,10 @@ def releaseThreadId(thread):
 def bindThreadSegments(thread):
     uc = thread.process.uc
     if thread.process.em.arch == 32:
+        if getattr(uc, 'beastWow64', False):
+            uc.beastCodeContext = getattr(thread, 'wow64Code', None)
+            if uc.beastCodeContext is not None:
+                uc.beastCodeContext.pending = True
         gdt = uc.reg_read(x86_const.UC_X86_REG_GDTR)[1]
         teb = thread.tebAddress
         descriptor = struct.pack('<HHBBBB', 0x1FFF, teb & 0xFFFF, (teb >> 16) & 0xFF, 0xF3, 0x40, teb >> 24)
@@ -301,6 +309,10 @@ def initializeThreadState(thread):
     try:
         uc.context_restore(process.threadInitialContext)
         bindThreadSegments(thread)
+        if getattr(uc, 'beastWow64', False):
+            from .processLoader import Wow64Environment
+            view = Wow64Environment.initialize(process)
+            thread.teb64Address = view.startThread(thread.threadId, thread.tebAddress, loader)
         if getattr(thread, 'initialContext', None) is not None:
             validateThreadContext(uc, arch, thread.initialContext, True)
             applyThreadContext(uc, arch, thread.initialContext)

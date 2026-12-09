@@ -831,6 +831,13 @@ def lookupExceptCode(except_code: int) -> str:
 # ════════════════════════════════════════════════════════════════════════════
 
 def dispatchVEH(uc, em, except_code: int, except_flags: int = 0, except_address: int = 0, exception_information: list = None, resume_eip: int = None, parent_record: int = 0, cpp=None, debugDeclined=False, startFrame32=None):
+    nativeCode = getattr(uc, 'beastCodeContext', None)
+    if nativeCode is not None and nativeCode.current(uc, em):
+        # Never interpret a native frame using the 32-bit SEH layout.
+        pc = uc.reg_read(UC_X86_REG_RIP)
+        stopUnhandledProcess(uc, em, except_code, pc, exception_information,
+                             '64-bit exception dispatch within WoW64 is unavailable')
+        return False
     if getattr(uc, 'mfcGuestFrames', None):
         from .DLLs.emu_helpers.emuSubsystems import MfcModuleState
         MfcModuleState.abandonCalls(uc, em)
@@ -2845,18 +2852,21 @@ def stopUnhandledProcess(uc, em, code, address=None, information=None, rejection
                 from .peDiagnostics import GuestFault
                 em.process.unhandledFault = (code, address, emuSimVals.currentThread, information)
                 em.process.exceptionDispatchFailure = rejection
-                detail = {'architecture': em.arch, 'observation': 'terminal guest fault', 'contextSource': 'exception dispatch' if context is not None else 'unavailable'}
+                nativeCode = getattr(uc, 'beastCodeContext', None)
+                bits = 64 if nativeCode is not None and nativeCode.current(uc, em) else em.arch
+                detail = {'architecture': bits, 'observation': 'terminal guest fault', 'contextSource': 'exception dispatch' if context is not None else 'unavailable'}
                 em.process.unhandledFaultDetail = detail
                 try:
-                    if context is None and uc.reg_read(UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP) == address:
-                        context = snapshotContext(uc, em.arch)
+                    if context is None and uc.reg_read(UC_X86_REG_RIP if bits == 64 else UC_X86_REG_EIP) == address:
+                        context = snapshotContext(uc, bits)
                         detail['contextSource'] = 'stopped CPU'
                     access = information if code in (STATUS_ACCESS_VIOLATION, STATUS_GUARD_PAGE_VIOLATION, 0xC0000006) else None
                     GuestFault.capture(uc, em, address, access, context, detail)
                 except Exception as error:
                     detail['captureError'] = type(error).__name__ + ': ' + str(error)
                     log(traceback.format_exc())
-            uc.reg_write(UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP, address)
+            reg = UC_X86_REG_RIP if em.arch == 64 or getattr(uc, 'beastWow64', False) else UC_X86_REG_EIP
+            uc.reg_write(reg, address)
         terminateCurrentProcess(uc, em, code)
     else:
         uc.emu_stop()
@@ -3725,7 +3735,17 @@ def consumeMemoryFault(em, error):
 def recordPostExceptionCoverage(uc, em, faulting_addr, progress_ip = True, nextAddress=None):
     if not em.codeCoverage or not getattr(em, 'includePostExceptionInCC', True) or exceptionStack:
         return
+    nativeCode = getattr(uc, 'beastCodeContext', None)
+    if nativeCode is not None and nativeCode.current(uc, em):
+        return
     from . import sharemu
+    # The instruction hook has already ended this replay for repeated
+    # zero-byte instructions. Its memory fault must not queue another
+    # fall-through snapshot in the same padding. Keep independent paths.
+    if (progress_ip and nextAddress is None and getattr(em, 'restartCCInProgress', False)
+            and sharemu.stopProcess and sharemu.bad_instruct_count
+            and sharemu.lastAddress == faulting_addr):
+        return
     from capstone import Cs, CS_ARCH_X86, CS_MODE_32, CS_MODE_64
     from unicorn import UC_PROT_EXEC
     try:
