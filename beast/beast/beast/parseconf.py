@@ -574,6 +574,8 @@ class Configuration(metaclass=Singleton):
 		if limit < 1 or interval < 1:
 			raise ValueError('api_repeat_limit and api_repeat_interval must be positive')
 		em.apiTraceSettings = {'console': conr.getboolean(section, 'api_console_output'), 'suppressCallsOutput': conr.getboolean(section, 'Supress_Calls_Output'), 'suppress': conr.getboolean(section, 'api_suppress_repeats'), 'maximum': maximum, 'limit': limit, 'interval': interval, 'limit100Calls': conr.getboolean(section, 'api_limit_100_calls'), 'noisyLimit': noisyLimit}
+		em.apiTraceSettings['recordGateAddresses'] = conr.getboolean(section, 'record_heavens_gate_addresses', fallback=False)
+		em.apiTraceSettings['recordGateCalls'] = conr.getboolean(section, 'record_heavens_gate_calls', fallback=False)
 		self.api_console_output = em.apiTraceSettings['console']
 		self.api_suppress_repeats = em.apiTraceSettings['suppress']
 		self.api_pattern_max_length = maximum

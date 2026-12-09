@@ -140,11 +140,229 @@ class UnknownFaultAddress(list):
     addressKnown = False
 
 
+class LoopEvidence:
+    """Inspect a bounded stretch of code only at a progress update or instruction limit."""
+
+    @classmethod
+    def capture(cls, uc, em, address):
+        from heapq import nlargest
+        from unicorn import UcError
+        from capstone import CsError
+        if getattr(getattr(uc, 'beastCodeContext', None), 'active', False):
+            return
+        states = getattr(em, 'loopStates', {})
+        eligible = (s for s in states.values() if s['total'] >= 1024 and 0 <= s['end'] - s['start'] <= 512)
+        for state in nlargest(4, eligible, key=lambda s: s['total']):
+            try:
+                result = cls(uc, em, address).inspect(state)
+            except (UcError, CsError, AttributeError, KeyError, TypeError, ValueError, OverflowError):
+                # Reporting must preserve the original stop even after an unmap.
+                continue
+            if result:
+                return result
+
+    def __init__(self, uc, em, pc):
+        from capstone import Cs, CS_ARCH_X86, CS_MODE_32, CS_MODE_64
+        self.uc, self.em, self.pc = uc, em, pc
+        self.decoder = Cs(CS_ARCH_X86, CS_MODE_32 if em.arch == 32 else CS_MODE_64)
+        self.decoder.detail = True
+        self.width = em.arch // 8
+        self.fp = 'ebp' if self.width == 4 else 'rbp'
+        self.sp = 'esp' if self.width == 4 else 'rsp'
+
+    def reg(self, name):
+        from unicorn import x86_const
+        return self.uc.reg_read(getattr(x86_const, 'UC_X86_REG_' + name.upper()))
+
+    def read(self, start, size):
+        from .helper.emuHelpers import argumentStackRange
+        end = start + size
+        if not (0 <= start < end <= 1 << self.em.arch and size <= 544
+                and argumentStackRange(self.uc, start, end)):
+            raise ValueError('Not ordinary guest RAM')
+        return bytes(self.uc.mem_read(start, size))
+
+    def decode(self, start, end):
+        # Fetch only through the terminating branch, including at a page edge.
+        data = self.read(start, end - start) if end > start else b''
+        tail = self.read(end, min(15, 4096 - (end & 4095)))
+        last = next(self.decoder.disasm(tail, end, count=1), None)
+        if last is None and len(tail) < 15:
+            last = next(self.decoder.disasm(self.read(end, 15), end, count=1), None)
+        if last is None:
+            return []
+        code = list(self.decoder.disasm(data + bytes(last.bytes), start))
+        return code if code and code[-1].address == end else []
+
+    @staticmethod
+    def destination(insn):
+        from capstone.x86 import X86_OP_IMM
+        args = insn.operands
+        return args[0].imm if len(args) == 1 and args[0].type == X86_OP_IMM else None
+
+    def caller(self, calls, state):
+        # A retained loop alone is insufficient. Require a frame link to a
+        # decoded call in the loop and the original frame at its back edge.
+        previous = state.get('lastRegs')
+        if not calls or not previous:
+            return
+        fp, sp, width = self.reg(self.fp), self.reg(self.sp), self.width
+        # The callee may just have been entered, before its frame exists.
+        if len(previous) >= 2 and fp == previous[-1]:
+            if sp + width == previous[-2]:
+                ret = int.from_bytes(self.read(sp, width), 'little')
+                if calls.get(ret) == self.pc:
+                    return fp
+            # The callee has pushed BP but has not yet installed its frame.
+            # Check the saved BP, the exact return slot and the direct target.
+            elif sp + 2 * width == previous[-2]:
+                pair = self.read(sp, 2 * width)
+                ret = int.from_bytes(pair[width:], 'little')
+                if (int.from_bytes(pair[:width], 'little') == fp
+                        and calls.get(ret) == self.pc - 1
+                        and self.read(self.pc - 1, 1) == bytes((0x55,))):
+                    return fp
+        for _ in range(12):
+            if not sp <= fp < sp + 65536:
+                return
+            pair = self.read(fp, 2 * width)
+            caller = int.from_bytes(pair[:width], 'little')
+            ret = int.from_bytes(pair[width:], 'little')
+            if not fp < caller < sp + 65536:
+                return
+            if ret in calls and previous[-1] == caller:
+                return caller
+            fp = caller
+
+    @staticmethod
+    def same(a, b):
+        from capstone.x86 import X86_OP_MEM, X86_OP_REG
+        if a.type != b.type or a.size != b.size:
+            return False
+        if a.type == X86_OP_REG:
+            return a.reg == b.reg
+        return a.type == X86_OP_MEM and all(getattr(a.mem, k) == getattr(b.mem, k)
+                                            for k in ('segment','base','index','scale','disp'))
+
+    def enclosing(self, code, frame):
+        # A forward exit from the inner loop may lead directly to an outer
+        # back edge. Require the two complete loops, each with its own exit.
+        if code[-1].mnemonic != 'jmp':
+            return
+        leave = code[-1].address + code[-1].size
+        tail = self.decode(leave, leave)
+        if not tail or tail[0].mnemonic != 'jmp':
+            return
+        outer = self.destination(tail[0])
+        if outer is None or not leave - 512 <= outer < code[0].address:
+            return
+        full = self.decode(outer, leave)
+        if not any(i.address == code[0].address for i in full):
+            return
+        item = self.counter(full, frame)
+        if item and int(item['compareAt'], 16) < code[0].address:
+            return item
+
+    def counter(self, code, frame):
+        """Recognize a unit increment followed by an unsigned immediate comparison."""
+        from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG
+        for i in range(1, len(code) - 1):
+            cmp_, branch = code[i:i+2]
+            if cmp_.mnemonic != 'cmp' or len(cmp_.operands) != 2:
+                continue
+            value, bound = cmp_.operands
+            if bound.type != X86_OP_IMM or value.size not in (4, 8) or bound.imm <= 0:
+                continue
+            if branch.mnemonic == 'jb' and branch.address == code[-1].address:
+                pass
+            elif branch.mnemonic == 'jae' and self.destination(branch) == code[-1].address + code[-1].size:
+                pass
+            else:
+                continue
+            store = code[i-1]
+            step = store
+            if not store.operands or not self.same(value, store.operands[0]):
+                continue
+            temporary = value
+            if store.mnemonic == 'mov' and i >= 3:
+                load, step = code[i-3:i-1]
+                temporary = store.operands[1]
+                if (value.type != X86_OP_MEM or temporary.type != X86_OP_REG
+                        or load.mnemonic != 'mov' or not self.same(load.operands[0], temporary)
+                        or not self.same(load.operands[1], value)):
+                    continue
+            if step.mnemonic not in ('inc', 'add') or not self.same(step.operands[0], temporary):
+                continue
+            if step.mnemonic == 'add' and (step.operands[1].type != X86_OP_IMM or step.operands[1].imm != 1):
+                continue
+            if value.type == X86_OP_REG and frame is None:
+                current = self.reg(cmp_.reg_name(value.reg))
+            elif value.type == X86_OP_MEM:
+                mem = value.mem
+                if mem.segment or mem.index or cmp_.reg_name(mem.base) != self.fp:
+                    continue
+                fp = self.reg(self.fp) if frame is None else frame
+                ptr = fp + mem.disp
+                sp = self.reg(self.sp)
+                if not sp <= ptr < ptr + value.size <= fp <= sp + 65536:
+                    continue
+                current = int.from_bytes(self.read(ptr, value.size), 'little')
+            else:
+                continue
+            if current <= bound.imm:
+                return {'counter': current, 'boundExclusive': bound.imm, 'compareAt': hex(cmp_.address)}
+
+    def inspect(self, state):
+        from unicorn import UcError
+        from capstone import CS_AC_WRITE
+        from capstone.x86 import X86_OP_MEM
+        start, end = state['start'], state['end']
+        code = self.decode(start, end)
+        if (not code or not code[-1].mnemonic.startswith(('j','loop'))
+                or self.destination(code[-1]) != start):
+            return
+        calls = {i.address + i.size: self.destination(i) for i in code if i.mnemonic == 'call'}
+        frame = None
+        if self.pc not in {i.address for i in code}:
+            frame = self.caller(calls, state)
+            if frame is None:
+                return
+        result = dict(start=hex(start), branch=hex(end), takenBackEdges=state['total'],
+                      location='callee' if frame is not None else 'loop')
+        region = self.em.process.maps.containsAddr(start)
+        if region and region.get('name') and isinstance(region.get('base'), int):
+            result.update(module=region['name'], offset=hex(start - region['base']))
+        if calls:
+            result['containsCall'] = True
+        if any(op.type == X86_OP_MEM and op.access & CS_AC_WRITE and
+               (i.reg_name(op.mem.base) not in (self.sp, self.fp) or op.mem.index or op.mem.segment)
+               for i in code for op in i.operands):
+            result['possibleBufferWrite'] = True
+        if state.get('fileHighWater'):
+            result['filePositionsTracked'] = len(state['fileHighWater'])
+        counter = self.counter(code, frame)
+        if counter:
+            result.update(counter)
+            # The current lap can be between its back edge and the counter store.
+            if (code[-1].mnemonic == 'jmp'
+                    and counter['counter'] <= state['total'] <= counter['counter'] + 1
+                    and state['total'] < counter['boundExclusive']):
+                result['estimatedIterationsLeftInPass'] = counter['boundExclusive'] - state['total']
+                try:
+                    outer = self.enclosing(code, frame)
+                except (ValueError, UcError):
+                    outer = None
+                if outer:
+                    result['enclosingLoop'] = outer
+        return result
+
+
 class GuestFault:
     @staticmethod
     def report(process, arch, fault):
         from .exceptions import STATUS_ACCESS_VIOLATION
         code, pc, tid, information = fault
+        arch = (getattr(process, 'unhandledFaultDetail', None) or {}).get('architecture', arch)
         detail = {'code': f'0x{code:08X}', 'pc': f'0x{pc:0{arch // 4}X}', 'threadId': tid}
         if code == STATUS_ACCESS_VIOLATION and information and len(information) >= 2:
             detail['access'] = {0: 'read', 1: 'write', 8: 'execute'}.get(information[0], 'unknown')
@@ -213,7 +431,8 @@ class GuestFault:
 
     @classmethod
     def operands(cls, insn, registers, arch, information):
-        from capstone import CS_AC_READ, CS_AC_WRITE, CS_OP_MEM, CS_OP_REG
+        from capstone import CS_AC_READ, CS_AC_WRITE
+        from capstone.x86 import X86_OP_MEM as CS_OP_MEM, X86_OP_REG as CS_OP_REG
         rows = []
         for index, operand in enumerate(insn.operands):
             if operand.type != CS_OP_MEM:
@@ -239,10 +458,44 @@ class GuestFault:
                 row['matchesFaultAccess'] = bool(expected and operand.access & expected and (information[1] - offset) % (1 << arch) < operand.size)
         return rows
 
+    @staticmethod
+    def instructionBits(uc, arch, context, detail):
+        """Resolve the saved code selector only when decoding a terminal fault."""
+        from unicorn import UcError
+        from unicorn.x86_const import UC_X86_REG_GDTR
+        selector = int(getattr(context, 'SegCs', 0)) & 0xffff
+        if not selector:
+            return arch
+        detail['codeSelector'] = hex(selector)
+        if selector & 4:  # LDT selector, no GDT lookup
+            return arch
+        try:
+            _, table, limit, _ = uc.reg_read(UC_X86_REG_GDTR)
+            offset = selector & ~7
+            if offset + 7 > limit or table + offset + 8 > 1 << arch:
+                return arch
+            start = table + offset
+            if any(lo < start + 8 and start < hi for lo, hi in getattr(uc, '_mmio_callbacks', {})):
+                return arch
+            descriptor = bytes(uc.mem_read(start, 8))
+            if len(descriptor) != 8 or descriptor[5] & 0x98 != 0x98:
+                return arch
+            flags = descriptor[6]
+            if flags & 0x20:
+                # L without LMA does not put a legacy CPU into long mode.
+                active = bool(uc.msr_read(0xc0000080) & (1 << 10))
+                detail['longModeActive'] = active
+                if active:
+                    return 64
+                detail['unsupportedCodeMode'] = '64-bit code segment selected while CPU long mode is inactive'
+            return 32 if flags & 0x40 else 16
+        except (UcError, AttributeError, TypeError, ValueError, OverflowError):
+            return arch
+
     @classmethod
     def capture(cls, uc, em, address, information, context, detail):
-        from capstone import Cs, CS_ARCH_X86, CS_MODE_32, CS_MODE_64
-        arch = em.arch
+        from capstone import Cs, CS_ARCH_X86, CS_MODE_16, CS_MODE_32, CS_MODE_64
+        arch = detail.get('architecture', em.arch)
         names = ('Eax', 'Ebx', 'Ecx', 'Edx', 'Esi', 'Edi', 'Esp', 'Ebp', 'Eip', 'EFlags') if arch == 32 else ('Rax', 'Rbx', 'Rcx', 'Rdx', 'Rsi', 'Rdi', 'Rsp', 'Rbp', 'R8', 'R9', 'R10', 'R11', 'R12', 'R13', 'R14', 'R15', 'Rip', 'EFlags')
         registers = {name.lower(): int(getattr(context, name)) for name in names} if context is not None else {}
         detail['registers'] = {name: hex(value) for name, value in registers.items()}
@@ -255,7 +508,9 @@ class GuestFault:
             detail['accessMapping'] = cls.mapping(uc, em.process, information[1])
         raw = cls.readInstruction(uc, address, arch)
         detail['liveWindow'] = raw.hex()
-        decoder = Cs(CS_ARCH_X86, CS_MODE_32 if arch == 32 else CS_MODE_64)
+        bits = cls.instructionBits(uc, arch, context, detail)
+        detail['decodeBits'] = bits
+        decoder = Cs(CS_ARCH_X86, {16: CS_MODE_16, 32: CS_MODE_32, 64: CS_MODE_64}[bits])
         decoder.detail = True
         insn = next(decoder.disasm(raw, address, count=1), None)
         if insn is None:

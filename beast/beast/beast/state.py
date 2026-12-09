@@ -183,6 +183,9 @@ def unregisterProcessState(pid):
         from . import processResources
         for handle in list(processState.resourceModules):
             processResources.releaseResourceModule(processState.uc, processState.em, handle, 'ProcessUnregister')
+    native = getattr(processState, 'wow64Environment', None)
+    if processState.uc is not None and native is not None:
+        native.close()
     processes.pop(pid)
     if processState.em.process is processState:
         processState.em.process = None
@@ -243,8 +246,18 @@ def prepareProcessMemory(processId, settings):
             # Use one chunk and let Unicorn recycle translated blocks.
             cacheMiB = 4 if sys.platform == 'win32' else 32
             mode = UC_MODE_32 if processEm.arch == 32 else UC_MODE_64
-            engine = sectionMemory.SectionUc(UC_ARCH_X86, mode, UC_CPU_X86_HASWELL,
-                                             translationCacheSize=cacheMiB * 1024 * 1024)
+            engine = sectionMemory.peEngine(sectionMemory.SectionUc, mode, UC_CPU_X86_HASWELL,
+                                            processEm, translationCacheSize=cacheMiB * 1024 * 1024)
+            # The device callbacks must publish any in-flight block before
+            # reading the guest clock. Set this before installing the mapping.
+            processEm.hybridExecution = bool(getattr(settings, 'hybridExecution', False)
+                                             and not getattr(settings, 'codeCoverage', False)
+                                             and not getattr(settings, 'restartCCInProgress', False)
+                                             and not processEm.debug and not processEm.verbose
+                                             and not processEm.timeless_debugging_stack
+                                             and not processEm.enableProcessProvenance)
+            processEm.blockCacheLimit = getattr(settings, 'blockCacheLimit', 200000)
+            engine.beastObserveMixed = processEm.hybridExecution
             sharedData = KUSER_SHARED_DATA.create_page_buffer()
             sharedData.set_static_fields()
             engine.mmio_map(0x7FFE0000, 4096, read_kuser_shared_data, sharedData, None, None)

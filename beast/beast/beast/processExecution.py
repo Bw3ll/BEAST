@@ -586,7 +586,7 @@ def processExecutionBoundary(uc, em, address=None):
             if dispatchThreadApc(uc, em, thread, address):
                 return True
         if not thread.isInitial and thread.process.execution.primary and thread.instructions >= thread.instructionLimit:
-            sharemu.reportInstructionLimit(uc, em, thread.instructions, thread.instructionLimit, f'Thread {thread.threadId:#x}')
+            sharemu.reportInstructionLimit(uc, em, thread.instructions, thread.instructionLimit, f'Thread {thread.threadId:#x}', thread)
             thread.state = 'limited'
             uc.emu_stop()
             return True
@@ -634,7 +634,7 @@ def hookProcessInstruction(uc, address, size, execution):
         uc.emu_stop()
         return
     if thread.instructions >= thread.instructionLimit:
-        sharemu.reportInstructionLimit(uc, thread.process.em, thread.instructions, thread.instructionLimit, f'Thread {thread.threadId:#x}')
+        sharemu.reportInstructionLimit(uc, thread.process.em, thread.instructions, thread.instructionLimit, f'Thread {thread.threadId:#x}', thread)
         thread.state = 'limited'
         uc.emu_stop()
         return
@@ -651,20 +651,55 @@ def installProcessHooks(execution):
     process = execution.process
     if process.loader is not None:
         process.loader.initializeCppOutput()
+    uc = process.uc
+    block = (getattr(uc, 'beastObserveMixed', False)
+             and getattr(process.em, 'hybridExecution', False)
+             and getattr(execution.schedulerProcess.uc, 'beastHybridHooks', None) is not None
+             and getattr(process, 'initialThread', None) is not None
+             and getattr(process.peDict.get('main'), 'pe', None) is not None
+             and not getattr(uc, 'beastUnobservedMemory', False))
     try:
-        execution.hooks.append(process.uc.hook_add(UC_HOOK_CODE, hookProcessInstruction, execution))
-        execution.hooks.append(process.uc.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, sharemu.hook_mem_access, process.em))
+        if block:
+            execution.hooks.append(uc.hook_add(UC_HOOK_MEM_WRITE, sharemu.hook_mem_access,
+                                                process.em, ordinaryWriteMap=process.maps))
+            # The block engine can replace this handle during execution.
+            uc.beastGuardReadHook = uc.hook_add(UC_HOOK_MEM_READ, sharemu.hook_mem_access, process.em)
+        else:
+            execution.hooks.append(uc.hook_add(UC_HOOK_CODE, hookProcessInstruction, execution))
+            execution.hooks.append(uc.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, sharemu.hook_mem_access, process.em))
         execution.hooks.append(process.uc.hook_add(UC_HOOK_MEM_INVALID, exceptions.hook_invalid_mem, process.em))
         execution.hooks.append(process.uc.hook_add(UC_HOOK_INTR, exceptions.hook_interrupt, process.em))
         execution.hooks.append(process.uc.hook_add(UC_HOOK_INSN, sharemu.hook_cpuid, process.em, aux1=UC_X86_INS_CPUID))
         execution.hooks.append(sharemu.hook_timing(process.uc, sharemu.hook_rdtsc, process.em, insn=UC_X86_INS_RDTSC))
         execution.hooks.append(sharemu.hook_timing(process.uc, sharemu.hook_rdtscp, process.em, insn=UC_X86_INS_RDTSCP))
+        if block:
+            controller = sharemu.ChildHybridHooks(execution, hookProcessInstruction)
+            controller.install(uc, process.em, controller.ordinary, None)
+        execution.guestMode = 'hybrid' if block else 'instruction'
     except BaseException:
+        if block:
+            if getattr(uc, 'beastHybridHooks', None) is not None:
+                uc.beastHybridHooks.close(uc)
+            removeChildReadHook(uc)
         for hook in reversed(execution.hooks):
             process.uc.hook_del(hook)
 
         execution.hooks.clear()
         raise
+
+def removeChildReadHook(uc):
+    handle = getattr(uc, 'beastGuardReadHook', None)
+    if handle is not None:
+        uc.hook_del(handle)
+        uc.beastGuardReadHook = None
+    uc.beastReadFilter = None
+
+
+def processIpRegister(uc, em):
+    # Read the full CPU PC when scheduling a WoW64 PE, even when its ABI is
+    # 32-bit. A time slice may end above 4 GiB, including during a handoff.
+    return UC_X86_REG_RIP if em.arch == 64 or getattr(uc, 'beastWow64', False) else UC_X86_REG_EIP
+
 
 def runProcessSlice(uc, em, begin, until, thread):
     from unicorn import UC_ERR_INSN_INVALID, UC_ERR_FETCH_UNMAPPED, UC_ERR_FETCH_PROT, UC_MEM_FETCH_UNMAPPED, UC_MEM_FETCH_PROT
@@ -674,7 +709,7 @@ def runProcessSlice(uc, em, begin, until, thread):
         GuestDebugger.apply(thread, uc, em)
         if thread.state == 'completed' or getattr(thread.process, 'debugEventPending', False):
             return
-        begin = uc.reg_read(UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP)
+        begin = uc.reg_read(processIpRegister(uc, em))
     delivery = None
     while True:
         try:
@@ -685,7 +720,7 @@ def runProcessSlice(uc, em, begin, until, thread):
                 controller.run(uc, begin, until if until else (1 << em.arch) - 1, thread)
             return
         except UcError as error:
-            ip = uc.reg_read(UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP)
+            ip = uc.reg_read(processIpRegister(uc, em))
             if error.errno in (UC_ERR_READ_PROT, UC_ERR_WRITE_PROT):
                 error = exceptions.consumeMemoryFault(em, error)
             if isinstance(error, exceptions.WindowsException):
@@ -747,7 +782,7 @@ def runProcessSlice(uc, em, begin, until, thread):
                 if thread is getattr(process, 'initialThread', None) and process.loader is not None:
                     process.loader.failInitialization(thread.error)
                 return
-            begin = uc.reg_read(UC_X86_REG_RIP if em.arch == 64 else UC_X86_REG_EIP)
+            begin = uc.reg_read(processIpRegister(uc, em))
         except Exception as error:
             peDiagnostics.PeHostFailure.captureGuest(error, uc, em, thread, begin)
             raise
@@ -790,7 +825,7 @@ def runProcessThread(thread):
             process.em.processExecutionYielded = False
             execution.schedulerProcess.em.processExecutionPending = False
             execution.writeEvent('START tid=' + str(thread.threadId))
-            begin = process.uc.reg_read(UC_X86_REG_RIP if width == 8 else UC_X86_REG_EIP)
+            begin = process.uc.reg_read(processIpRegister(process.uc, process.em))
             thread.contextSwitches = int(getattr(thread, 'contextSwitches', 0)) + 1
             thread.sliceStartInstructions = process.em.timer.clockState.executedInstructions
             runProcessSlice(process.uc, process.em, begin, 0, thread)
@@ -866,7 +901,7 @@ def runProcessEmulation(uc, em, begin, until=0):
         sharemu.ExecutionProgress.atBoundary(uc, em, begin)
     initial = ensureInitialThread(uc, em)
     initial.context = uc.context_save()
-    initial.context.reg_write(UC_X86_REG_EIP if em.arch == 32 else UC_X86_REG_RIP, begin)
+    initial.context.reg_write(processIpRegister(uc, em), begin)
     if not getattr(primary, 'loaderStartupPrepared', False) and primary.winStructs is not None and getattr(primary.peDict.get('main'), 'pe', None) is not None:
         preparePrimaryThreadExecution(primary)
         primary.loader.entryPoint = begin
@@ -909,7 +944,7 @@ def runProcessEmulation(uc, em, begin, until=0):
             initial.sliceInstructions = 0
             em.processExecutionPending = False
             em.processExecutionYielded = False
-            begin = uc.reg_read(UC_X86_REG_EIP if em.arch == 32 else UC_X86_REG_RIP)
+            begin = uc.reg_read(processIpRegister(uc, em))
             initial.contextSwitches = int(getattr(initial, 'contextSwitches', 0)) + 1
             initial.sliceStartInstructions = em.timer.clockState.executedInstructions
             initial.schedulerSliceLimit = primarySliceBudget(em, pending)
@@ -969,6 +1004,8 @@ def closeProcessExecution(process):
             thread.owner.em.processExecutionPending = any(item.state == 'ready' for item in pending)
             thread.owner = None
     processProvenance.captureProcessMemory(process, 'ProcessExecutionClosed')
+    if not execution.primary and getattr(execution, 'guestMode', None) == 'hybrid':
+        removeChildReadHook(process.uc)
     for hook in reversed(execution.hooks):
         process.uc.hook_del(hook)
     execution.hooks.clear()
@@ -1010,6 +1047,8 @@ def ensureInitialThread(uc, em):
     thread.loopStates = em.loopStates
     thread.winStructs = process.winStructs
     thread.tebAddress = process.winStructs.tib_addr if process.winStructs is not None else 0
+    if getattr(process, 'wow64Environment', None) is not None:
+        thread.teb64Address = process.wow64Environment.tebAddress
     thread.stackBase = getattr(sharemu, 'STACK_ADDR', em.stack_top)
     thread.stackLimit = em.stack_bottom
     thread.runtimeValues = {}
@@ -1616,8 +1655,10 @@ def describePrimaryStop(em, stop):
                          'threadId': thread.threadId, 'instructionCount': thread.instructions,
                          'instructionLimit': thread.instructionLimit}
                 if thread.context is not None:
-                    reg = UC_X86_REG_RIP if owner.em.arch == 64 else UC_X86_REG_EIP
+                    reg = processIpRegister(owner.uc, owner.em)
                     limit['pc'] = hex(thread.context.reg_read(reg))
+                if owner is process and getattr(thread, 'limitLoopEvidence', None):
+                    limit['loopEvidence'] = thread.limitLoopEvidence
                 limits.append(limit)
             request = thread.waitRequest
             if request is None or thread.pendingWait:
@@ -1661,6 +1702,9 @@ def processStopMessage(em):
             access = f', {operation} at {target}'
         rejection = getattr(process, 'exceptionDispatchFailure', None)
         return f'[Process] Unhandled {name} (0x{code:08X}) at 0x{address:0{em.arch // 4}X} (TID {tid:#x}{access})' + (f' [{rejection}]' if rejection else '')
+    nativeStop = getattr(process, 'wow64Execution', {}).get('stopReason')
+    if nativeStop:
+        return '[Process] ' + nativeStop
     managed = getattr(process, 'managedEntryStop', None)
     if managed:
         return f"[Process] Managed entry {managed['token']} requires CLR IL execution (native PE entry RVA 0)"

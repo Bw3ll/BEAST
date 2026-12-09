@@ -3,6 +3,18 @@ from unicorn import UcError, UC_ARCH_X86, UC_ERR_ARCH, UC_ERR_VERSION, UC_HOOK_M
 from unicorn.unicorn_py3.arch.intel import UcIntel
 
 
+def peEngine(engineClass, mode, cpu, em, **options):
+    """A WoW64 PE keeps its 32-bit ABI in a long-mode capable guest CPU."""
+    from unicorn import UC_MODE_32, UC_MODE_64
+    from unicorn.x86_const import UC_X86_REG_FPCW
+    wow = mode == UC_MODE_32 and getattr(em, 'nativeSystemBits', 0) == 64
+    uc = engineClass(UC_ARCH_X86, UC_MODE_64 if wow else mode, cpu, **options)
+    if wow:
+        uc.reg_write(UC_X86_REG_FPCW, 0x27f)
+        uc.beastWow64 = True
+    return uc
+
+
 class SectionUc(UcIntel):
     def __new__(cls, arch, mode, cpu=None, *, translationCacheSize=None):
         if arch != UC_ARCH_X86:
@@ -23,6 +35,8 @@ class SectionUc(UcIntel):
         self.reg_write(UC_X86_REG_FPSW, 0)
         self.reg_write(UC_X86_REG_FPTAG, 0xFFFF)
         self.reg_write(UC_X86_REG_MXCSR, 0x1F80)
+        self.beastWow64 = False
+        self.beastCodeContext = None
         self.beastPrimaryWriteRange = None
         self.beastPrimaryWriter = None
         self.beastSectionMaps = None

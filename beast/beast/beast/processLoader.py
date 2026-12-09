@@ -4,6 +4,8 @@ import ntpath
 import os
 import struct
 from pathlib import Path
+from functools import lru_cache
+from types import SimpleNamespace
 from .modules import Win32Addresses, Win64Addresses, WinDLL, forwardedExport, getLoaderModuleNames
 import pefile
 from unicorn.x86_const import UC_X86_REG_CS, UC_X86_REG_DS, UC_X86_REG_ES, UC_X86_REG_SS, UC_X86_REG_FS, UC_X86_REG_GDTR, UC_X86_REG_GS_BASE
@@ -1471,6 +1473,297 @@ class ProcessLoader:
         if self.startupHook is not None:
             self.process.uc.hook_del(self.startupHook)
             self.startupHook = None                    
+
+
+class Wow64Environment(ProcessLoader):
+    """One native loader view for an x86 PE running on the long-mode CPU.
+
+    Only native mappings live here. Never insert native exports or module
+    handles into the x86 dispatch tables, or widen the Win32 allocator.
+    """
+
+    @staticmethod
+    @lru_cache(maxsize=2)
+    def _template(path, stamp, length):
+        # The cache contains source bytes and a read-only parser, never live
+        # addresses, relocated sections, permissions or guest memory.
+        raw = Path(path).read_bytes()
+        pe = ProcessPE(data=raw, fast_load=True)
+        if (len(raw) != length or pe.FILE_HEADER.Machine != 0x8664 or
+                pe.OPTIONAL_HEADER.Magic != 0x20b or not pe.FILE_HEADER.Characteristics & 0x2000):
+            raise ValueError('expected an AMD64 PE32+ DLL')
+        return raw, pe
+
+    @staticmethod
+    def nativeSource():
+        resolver = getDllResolver()
+        # Never use a same-named file from the guest input directory.
+        for folder in resolver.systemDirectories(True):
+            path = resolver.directPath(folder, 'ntdll.dll')
+            if path and resolver.machine(path, requireDll=True) == 0x8664:
+                return path
+        supplied = resolver.suppliedImage('ntdll.dll', True)
+        if supplied is None:
+            raise FileNotFoundError('no AMD64 ntdll.dll in the system or supplied DLL directories')
+        return supplied.path
+
+    def mapRange(self, name, size, preferred=0, protect=4, image=False, alignment=0x10000):
+        base = super().mapRange(name, size, preferred, protect, image, alignment)
+        self.process.maps.getByName(name)['wow64Native'] = True
+        return base
+
+    def chooseAddress(self, size, preferred=0, alignment=0x10000):
+        # Include CPU-only reservations such as descriptor tables.
+        maps = self.process.maps
+        ranges = [(item['base'], item['end']) for item in maps.all()]
+        ranges.extend((lo, hi + 1) for lo, hi, _ in self.process.uc.mem_regions())
+        limit = 0x00007fffffff0000
+        if (preferred >= 1 << 32 and not preferred % alignment and preferred + size <= limit
+                and not any(lo < preferred + size and hi > preferred for lo, hi in ranges)):
+            return preferred
+        base = 0x00007ff000010000
+        for lo, hi in sorted(ranges):
+            if hi <= base:
+                continue
+            if base + size <= lo:
+                break
+            base = maps.alignUp(hi, alignment)
+        if base + size > limit:
+            raise HandleOperationError(0xc0000017, 'no space for native WoW64 state')
+        return base
+
+    def loaderWarning(self, message):
+        # Publish a module only if its complete image can be mapped.
+        raise ValueError(message)
+
+    def _mapNtdll(self):
+        path = self.nativeSource()
+        stat = os.stat(path)
+        limit = int(getattr(self.process.em, 'processLoaderMaxImageSize', 0x40000000))
+        if limit and stat.st_size > limit:
+            raise ValueError('native DLL file exceeds processLoaderMaxImageSize')
+        stamp = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns)
+        data, pe = self._template(str(path), stamp, stat.st_size)
+        name = 'wow64:native:ntdll'
+        layout = self.imageLayout(pe, data, name)
+        size = layout['size']
+        self.validateDirectories(pe, size, (0, 5))
+        export = pe.OPTIONAL_HEADER.DATA_DIRECTORY[0]
+        if not export.VirtualAddress or export.Size < 40:
+            raise ValueError('missing native export directory')
+        directory = pe.get_data(export.VirtualAddress, 40)
+        functions, names, eat, nameTable, ordinals = struct.unpack_from('<5I', directory, 20)
+        for table, count, width in ((eat, functions, 4), (nameTable, names, 4), (ordinals, names, 2)):
+            if not table or not count or table + count * width > size:
+                raise ValueError('invalid native export table')
+        total = int(getattr(self.process.em, 'processLoaderMaxTotalImageSize', 0))
+        if total and size + getattr(self.process.loader, 'totalImageSize', 0) > total:
+            raise ValueError('native image exceeds processLoaderMaxTotalImageSize')
+        preferred = int(pe.OPTIONAL_HEADER.ImageBase)
+        base = self.mapRange(name, size, preferred, image=True)
+        uc = self.process.uc
+        uc.mem_write(base, data[:layout['headers']])
+        sections = []
+        for section, rva, offset, available, extent in layout['sections']:
+            if available:
+                uc.mem_write(base + rva, data[offset:offset + available])
+            sections.append(dict(rva=rva, vsize=extent, raw_size=available,
+                                 characteristics=int(section.Characteristics)))
+        self.relocateMappedImage(pe, base, size, name)
+        info = SimpleNamespace(pe=pe, emBase=base, sizeOfImage=size, modName=name, sections=sections)
+        info.exportTables = struct.unpack_from('<6I', directory, 16)
+        self.protectImages([info])
+        # Bind only modeled exports present in this DLL. Preserve the image
+        # bytes and keep these addresses out of the x86 API hook tables.
+        targets = {}
+        for symbol in ('LdrGetProcedureAddress','NtMapViewOfSection','ZwMapViewOfSection',
+                       'NtUnmapViewOfSection','ZwUnmapViewOfSection'):
+            try:
+                entry = self.exportAddress(base, symbol.encode('ascii'), 0, info)
+            except HandleOperationError as error:
+                if error.status != 0xc000007a:
+                    raise
+            else:
+                original = bytes(uc.mem_read(entry, min(32, base + size - entry)))
+                targets.setdefault(entry, (symbol, original))
+        self.nativeTargets = targets
+        self.modules.append(info)
+        self.totalImageSize += size
+        self.imageBase = base
+
+    def _release(self, count):
+        maps = self.process.maps
+        for name, base, size in reversed(self.mappedRanges[count:]):
+            entry = maps.getByName(name)
+            if not entry or entry['base'] != base or not entry.get('wow64Native'):
+                continue
+            if not getattr(self.process.uc, 'beastHostFaulted', False):
+                self.process.uc.mem_unmap(base, size)
+            maps.removeByName(name)
+            maps.perms.removeRange(base, size)
+            maps.perms.clearOwner(name)
+        del self.mappedRanges[count:]
+
+    def close(self):
+        # A child can still own live or suspended threads at process teardown.
+        loader = self.process.loader
+        if loader is not None:
+            for row in tuple(loader.mappedRanges):
+                entry = self.process.maps.getByName(row[0])
+                if entry and entry.get('wow64Native'):
+                    self.mappedRanges.append(row)
+                    loader.mappedRanges.remove(row)
+        self._release(0)
+        self.process.wow64Environment = None
+
+    def _writeLoader(self, block):
+        from struct import pack_into
+        ldr = self.pebAddress + 0x1000
+        pack_into('<IB', block, 0x1000, 0x58, 1)
+        # Each list contains the native modules only. Empty heads self-link.
+        for offset in (0, 0x10, 0x20):
+            head = ldr + 0x10 + offset
+            links = [ldr + 0x100 + i * 0x200 + offset for i in range(len(self.modules))]
+            ring = [head] + links
+            for i, link in enumerate(ring):
+                pack_into('<QQ', block, link - self.pebAddress, ring[(i+1) % len(ring)], ring[i-1])
+        for i, info in enumerate(self.modules):
+            entry = 0x1100 + i * 0x200
+            ep = int(info.pe.OPTIONAL_HEADER.AddressOfEntryPoint)
+            pack_into('<QQI', block, entry + 0x30, info.emBase, info.emBase + ep if ep else 0, info.sizeOfImage)
+            full = r'C:\Windows\System32\ntdll.dll'
+            for at, target, name in ((0x48, 0x120, full), (0x58, 0x180, ntpath.basename(full))):
+                data = name.encode('utf-16-le')
+                pack_into('<HH4xQ', block, entry + at, len(data), len(data)+2, self.pebAddress + entry + target)
+                block[entry + target:entry + target + len(data)] = data
+            pack_into('<H', block, entry + 0x6c, 0xffff)
+            self.ldrRecords[info.emBase] = self.pebAddress + entry
+
+    @classmethod
+    def initialize(cls, process):
+        view = getattr(process, 'wow64Environment', None)
+        if view is not None:
+            return view
+        view = cls(process, None)
+        view.nativeTargets = {}
+        try:
+            view.pebAddress = view.mapRange('wow64:environment', 0x2000)
+            boundary = len(view.mappedRanges)
+            try:
+                view._mapNtdll()
+            except (OSError, pefile.PEFormatError, HandleOperationError, UcError,
+                    ValueError, IndexError, AttributeError, OverflowError, struct.error) as error:
+                view._release(boundary)
+                view.error = str(error)
+            block = bytearray(0x2000)
+            peb32 = process.winStructs.peb_addr
+            block[2] = process.uc.mem_read(peb32 + 2, 1)[0]
+            struct.pack_into('<QQ', block, 0x10, process.peDict['main'].emBase, view.pebAddress + 0x1000)
+            from .DLLs.emu_helpers.sim_values import emuSimVals
+            struct.pack_into('<I', block, 0xb8, emuSimVals.logicalProcessorCount)
+            block[0x118:0x124] = process.uc.mem_read(peb32 + 0xa4, 12)
+            struct.pack_into('<I', block, 0x124, 2)
+            view._writeLoader(block)
+            process.uc.mem_write(view.pebAddress, bytes(block))
+        except Exception:
+            view._release(0)
+            raise
+        process.wow64Environment = view
+        return view
+
+    def startThread(self, tid, teb32, owner=None):
+        from unicorn.x86_const import UC_X86_REG_R12
+        uc = self.process.uc
+        label = 'thread:' + str(tid) + ':teb64'
+        start = len(self.mappedRanges)
+        try:
+            teb = self.mapRange(label, 0x2000)
+            stack, limit = struct.unpack('<II', uc.mem_read(teb32 + 4, 8))
+            block = bytearray(0x100)
+            struct.pack_into('<QQQ', block, 0, teb32, stack, limit)
+            struct.pack_into('<Q', block, 0x30, teb)
+            struct.pack_into('<QQ', block, 0x40, self.process.processInfo.getProcessID(), tid)
+            struct.pack_into('<Q', block, 0x60, self.pebAddress)
+            uc.mem_write(teb, bytes(block))
+            # Seed once before the first saved context. Subsequent restores
+            # preserve the guest's actual R12, including an intentional zero.
+            uc.reg_write(UC_X86_REG_GS_BASE, teb)
+            uc.reg_write(UC_X86_REG_R12, teb)
+        except Exception:
+            self._release(start)
+            raise
+        if owner is not None:
+            # Hand ownership to the existing thread rollback and cleanup paths.
+            owner.mappedRanges.append(self.mappedRanges.pop())
+        else:
+            self.tebAddress = teb
+        return teb
+
+    def exportAddress(self, module, name, ordinal, info=None):
+        """Look up a live, nonforwarded native export in guest memory."""
+        if info is None:
+            info = next((item for item in self.modules if item.emBase == module), None)
+        if info is None or not self.process.maps.getByBase(module):
+            raise HandleOperationError(0xc0000135, 'unregistered native module')
+        uc = self.process.uc
+        first, functions, names, eat, table, ordinals = info.exportTables
+        def integer(offset, size=4):
+            return int.from_bytes(uc.mem_read(module + offset, size), 'little')
+        index = ordinal - first
+        if name is not None:
+            # PE export names are sorted and case sensitive. Limit every read
+            # to the image, even if the application has modified its tables.
+            left, right, index = 0, names, -1
+            while left < right:
+                mid = (left + right) // 2
+                start = integer(table + mid * 4)
+                if not start or start >= info.sizeOfImage:
+                    raise HandleOperationError(0xc000007b, 'bad native export name RVA')
+                raw = bytes(uc.mem_read(module + start, min(len(name) + 1, info.sizeOfImage - start)))
+                if raw == name + b'\0' and b'\0' not in name:
+                    index = integer(ordinals + mid * 2, 2)
+                    break
+                if raw.split(b'\0',1)[0] < name:
+                    left = mid + 1
+                else:
+                    right = mid
+        if 0 <= index < functions:
+            rva = integer(eat + 4 * index)
+            directory = info.pe.OPTIONAL_HEADER.DATA_DIRECTORY[0]
+            if 0 < rva < info.sizeOfImage and not directory.VirtualAddress <= rva < directory.VirtualAddress + directory.Size:
+                return module + rva
+        raise HandleOperationError(0xc000007a, 'unresolved native export')
+
+    def checkBuffer(self, address, size, access=1):
+        uc = self.process.uc
+        if self.process.maps.getVirtualAccessSize(uc, SimpleNamespace(arch=64), address, size, access) != size:
+            raise HandleOperationError(0xc0000005, 'inaccessible native buffer')
+
+    def procedure(self, module, string, ordinal, output):
+        """Simulate LdrGetProcedureAddress using the AMD64 pointer layout."""
+        uc = self.process.uc
+        ordinal &= 0xffffffff
+        values = [hex(module), hex(string) if string else 'NULL', hex(ordinal), hex(output)]
+        try:
+            name = None
+            if string:
+                self.checkBuffer(string, 16)
+                length, maximum, pointer = struct.unpack('<HH4xQ', uc.mem_read(string, 16))
+                if length > maximum:
+                    raise HandleOperationError(0xc000000d, 'invalid native ANSI_STRING length')
+                self.checkBuffer(pointer, length)
+                name = bytes(uc.mem_read(pointer, length)) if length else b''
+                values[1] += ' -> ' + repr(name.decode('ascii', errors='replace'))
+            self.checkBuffer(output, 8, 2)
+            address = self.exportAddress(module, name, ordinal)
+            uc.mem_write(output, address.to_bytes(8, 'little'))
+            values[3] += ' -> ' + hex(address)
+            status = 0
+        except HandleOperationError as error:
+            status = error.status
+        except UcError:
+            status = 0xc0000005
+        return status, values
 
 
 def registeredProcessModules(em):

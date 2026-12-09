@@ -142,12 +142,19 @@ class PrintingOutput:
         if returned is not None and getattr(call, 'winsockError', None) is not None:
             returned += ' (Winsock error ' + str(call.winsockError) + ')'
         service = f'{self.red}EAX:{self.res} {call[8]:#x}' if kind == 'Syscall' else ''
+        gateNote = ''
+        if getattr(call, 'heavens_gate', False):
+            gateNote = "\tExecuted via Heaven's Gate\n"
+            if console:
+                gateNote = self.gre + gateNote.rstrip('\n') + self.res + '\n'
         if not verbose:
             suffix = '  ' + service if service else ''
             if void or status:
-                return entry + ('  Status: ' + status if status else '') + suffix + '\n'
-            return entry + ' ' + self.cya + 'Ret: ' + self.res + self.red + returned + self.res + suffix + '\n'
+                return entry + ('  Status: ' + status if status else '') + suffix + '\n' + gateNote
+            return entry + ' ' + self.cya + 'Ret: ' + self.res + self.red + returned + self.res + suffix + '\n' + gateNote
         parts = [textwrap3.fill(entry, width=150, break_long_words=False) + '\n']
+        if gateNote:
+            parts.append(gateNote)
         if any(isinstance(value, (tuple, list, dict)) for value in values):
             parts.append(self.printTuples(values, types, names, returned))
         else:
